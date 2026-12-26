@@ -1,0 +1,80 @@
+# Testy przy każdej zmianie, a po wypchnięciu tagu v* także wydanie z gotowymi plikami.
+name: Testy i wydania
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - run: make test
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - name: Budowanie
+        env:
+          REF: ${{ github.ref_name }}
+          TYPE: ${{ github.ref_type }}
+        run: |
+          v=0.0.0-test
+          [ "$TYPE" != tag ] || v=${REF#v}
+          make -j4 packages VERSION="$v"
+      - uses: actions/upload-artifact@v4
+        with: {name: pakiety, path: dist/packages, if-no-files-found: error}
+  # Prawdziwa instalacja z systemd.
+  ubuntu:
+    needs: build
+    strategy:
+      matrix: {os: [ubuntu-22.04, ubuntu-24.04]}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: pakiety}
+      - run: |
+          sha256sum -c SHA256SUMS
+          mkdir x && tar -xzf junk-cloud-linux-amd64.tar.gz -C x
+          sudo ./x/install.sh init test > /dev/null
+          for i in $(seq 20); do curl -fs http://127.0.0.1:7771/-/ping && exit 0; sleep 1; done
+          sudo journalctl -u junk-cloud --no-pager | tail -30; exit 1
+  # Kontener nie ma systemd, więc na Debianie sprawdzamy sam program.
+  debian:
+    needs: build
+    strategy:
+      matrix: {image: ['debian:12', 'debian:13']}
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: pakiety}
+      - run: |
+          mkdir x && tar -xzf junk-cloud-linux-amd64.tar.gz -C x
+          ./x/junk-cloud-linux-amd64 version
+          mkdir /tmp/jc
+          ./x/junk-cloud-linux-amd64 init -name test -config /tmp/jc/config.toml -data /tmp/jc/data > /dev/null
+          ./x/junk-cloud-linux-amd64 run -config /tmp/jc/config.toml & sleep 5; kill $!; wait $!
+  release:
+    if: github.ref_type == 'tag'
+    needs: [test, ubuntu, debian]
+    runs-on: ubuntu-24.04
+    permissions: {contents: write}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: pakiety}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        # get.sh z tego wydania pobiera pliki z tego samego repozytorium, także w forku.
+        run: |
+          sed -i "s#JC_REPO:-[^}]*}#JC_REPO:-$GH_REPO}#" get.sh
+          gh release create "$TAG" --verify-tag --title "junk-cloud ${TAG#v}" --generate-notes ./*.tar.gz SHA256SUMS get.sh

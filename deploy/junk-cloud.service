@@ -1,0 +1,37 @@
+[Unit]
+Description=junk-cloud: tanie dyski jako jedna przestrzeń S3
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=junkcloud
+Group=junkcloud
+ExecStart=/usr/local/bin/junk-cloud run -config /etc/junk-cloud/config.toml
+Restart=always
+RestartSec=5
+TimeoutStopSec=60
+LimitNOFILE=65536
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+PrivateDevices=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LockPersonality=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+# port 443, gdy junk-cloud sam obsługuje HTTPS
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target

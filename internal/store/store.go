@@ -1,0 +1,441 @@
+// Package store to lokalna baza SQLite i replikowane rekordy klastra.
+//
+// Replikacja: każdy rekord (kind,key) ma autora, numer w jego dzienniku i czas
+// HLC. Wygrywa większe (hlc,node). Node'y wymieniają wektory "od kogo mam do
+// którego numeru" i dosyłają tylko nowsze rekordy.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+const schema = `
+CREATE TABLE IF NOT EXISTS local(k TEXT PRIMARY KEY, v BLOB) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS vector(node TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS entities(
+  kind TEXT NOT NULL, key TEXT NOT NULL, node TEXT NOT NULL, seq INTEGER NOT NULL,
+  hlc INTEGER NOT NULL, del INTEGER NOT NULL DEFAULT 0, doc BLOB, PRIMARY KEY(kind,key)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ent_seq ON entities(node,seq);
+CREATE TABLE IF NOT EXISTS versions(
+  vid TEXT PRIMARY KEY, bucket TEXT NOT NULL, key TEXT NOT NULL, hlc INTEGER NOT NULL,
+  size INTEGER NOT NULL, etag TEXT NOT NULL, mtime INTEGER NOT NULL, tomb INTEGER NOT NULL) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ver_key ON versions(bucket,key,hlc DESC,vid DESC);
+CREATE TABLE IF NOT EXISTS objects(
+  bucket TEXT NOT NULL, key TEXT NOT NULL, vid TEXT NOT NULL, size INTEGER NOT NULL,
+  etag TEXT NOT NULL, mtime INTEGER NOT NULL, tomb INTEGER NOT NULL, PRIMARY KEY(bucket,key)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS chunks(
+  chunk TEXT NOT NULL, vid TEXT NOT NULL, bucket TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(chunk,vid)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS chunk_vid ON chunks(vid);
+CREATE TABLE IF NOT EXISTS places(
+  chunk TEXT NOT NULL, provider TEXT NOT NULL, size INTEGER NOT NULL, doc BLOB NOT NULL, PRIMARY KEY(chunk,provider)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS place_prov ON places(provider);
+CREATE INDEX IF NOT EXISTS place_blob ON places(provider,json_extract(CAST(doc AS TEXT),'$.blob'));
+CREATE TABLE IF NOT EXISTS packing(provider TEXT NOT NULL, blob TEXT NOT NULL, PRIMARY KEY(provider,blob)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS delq(
+  provider TEXT NOT NULL, blob TEXT NOT NULL, rid TEXT NOT NULL, PRIMARY KEY(provider,blob)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS uploads(
+  id TEXT PRIMARY KEY, bucket TEXT NOT NULL, key TEXT NOT NULL, created INTEGER NOT NULL, doc BLOB NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS parts(
+  upload TEXT NOT NULL, num INTEGER NOT NULL, size INTEGER NOT NULL, etag TEXT NOT NULL, doc BLOB NOT NULL, PRIMARY KEY(upload,num)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, level TEXT NOT NULL, src TEXT NOT NULL, msg TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS traffic(provider TEXT NOT NULL, month TEXT NOT NULL, up INTEGER NOT NULL DEFAULT 0, down INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(provider,month)) WITHOUT ROWID;
+`
+
+var ErrNotFound = errors.New("nie znaleziono")
+
+// Rec to jeden replikowany rekord.
+type Rec struct {
+	Kind string          `json:"k"`
+	Key  string          `json:"i"`
+	Node string          `json:"n"`
+	Seq  int64           `json:"s"`
+	HLC  int64           `json:"h"`
+	Del  bool            `json:"d,omitempty"`
+	Doc  json.RawMessage `json:"v,omitempty"`
+}
+
+// Write to lokalna zmiana do zapisania.
+type Write struct {
+	Kind, Key string
+	Doc       any // nil = usunięcie
+}
+
+type Store struct {
+	DB   *sql.DB // odczyt
+	w    *sql.DB // jeden pisarz
+	Node string
+
+	mu  sync.Mutex
+	hlc int64
+	seq int64
+	// OnLocal i OnChange wołane po zatwierdzeniu; nie mogą blokować.
+	OnLocal  func([]Rec)
+	OnChange func([]Rec)
+}
+
+func Open(path, node string) (*Store, error) {
+	dsn := "file:" + path + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=cache_size(-32000)&_pragma=journal_size_limit(67108864)"
+	w, err := sql.Open("sqlite", dsn+"&_txlock=immediate")
+	if err != nil {
+		return nil, err
+	}
+	w.SetMaxOpenConns(1)
+	if _, err = w.Exec(schema); err != nil {
+		return nil, fmt.Errorf("schemat bazy: %w", err)
+	}
+	if err = addTally(w); err != nil {
+		return nil, fmt.Errorf("liczniki bazy: %w", err)
+	}
+	r, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	r.SetMaxOpenConns(16)
+	r.SetMaxIdleConns(4) // domyślne 2 ciągle otwierałoby bazę od nowa
+	s := &Store{DB: r, w: w, Node: node}
+	if err := w.QueryRow(`SELECT COALESCE(MAX(hlc),0) FROM entities`).Scan(&s.hlc); err != nil {
+		return nil, err
+	}
+	err = w.QueryRow(`SELECT seq FROM vector WHERE node=?`, node).Scan(&s.seq)
+	if err != nil && err != sql.ErrNoRows {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() { s.w.Close(); s.DB.Close() }
+
+// Tx wykonuje zapis do tabel lokalnych.
+func (s *Store) Tx(f func(*sql.Tx) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tx(f)
+}
+
+func (s *Store) tx(f func(*sql.Tx) error) error {
+	t, err := s.w.Begin()
+	if err != nil {
+		return err
+	}
+	if err := f(t); err != nil {
+		t.Rollback()
+		return err
+	}
+	return t.Commit()
+}
+
+// HLC: 48 bitów milisekund + 16 bitów licznika.
+func (s *Store) tick() int64 {
+	now := time.Now().UnixMilli() << 16
+	if now > s.hlc {
+		s.hlc = now
+	} else {
+		s.hlc++
+	}
+	return s.hlc
+}
+
+func HLCTime(h int64) time.Time { return time.UnixMilli(h >> 16) }
+
+// Put zapisuje zmiany jednym zatwierdzeniem i rozgłasza je.
+func (s *Store) Put(ws ...Write) error {
+	return s.PutTx(nil, ws...)
+}
+
+// PutTx dodatkowo wykonuje pre w tej samej transakcji.
+func (s *Store) PutTx(pre func(*sql.Tx) error, ws ...Write) error {
+	s.mu.Lock()
+	recs := make([]Rec, 0, len(ws))
+	seq := s.seq
+	err := func() error {
+		for _, w := range ws {
+			seq++
+			r := Rec{Kind: w.Kind, Key: w.Key, Node: s.Node, Seq: seq, HLC: s.tick(), Del: w.Doc == nil}
+			if w.Doc != nil {
+				b, err := json.Marshal(w.Doc)
+				if err != nil {
+					return err
+				}
+				r.Doc = b
+			}
+			recs = append(recs, r)
+		}
+		return s.tx(func(t *sql.Tx) error {
+			if pre != nil {
+				if err := pre(t); err != nil {
+					return err
+				}
+			}
+			for _, r := range recs {
+				if err := apply(t, r); err != nil {
+					return err
+				}
+			}
+			return setVec(t, s.Node, seq)
+		})
+	}()
+	if err == nil {
+		s.seq = seq
+		if s.OnLocal != nil && len(recs) > 0 {
+			s.OnLocal(recs)
+		}
+	}
+	s.mu.Unlock()
+	if err == nil && s.OnChange != nil {
+		s.OnChange(recs)
+	}
+	return err
+}
+
+func setVec(t *sql.Tx, node string, seq int64) error {
+	_, err := t.Exec(`INSERT INTO vector VALUES(?,?) ON CONFLICT(node) DO UPDATE SET seq=MAX(seq,excluded.seq)`, node, seq)
+	return err
+}
+
+// apply wstawia rekord, jeśli jest nowszy, i odświeża tabele pochodne.
+func apply(t *sql.Tx, r Rec) error {
+	res, err := t.Exec(`INSERT INTO entities(kind,key,node,seq,hlc,del,doc) VALUES(?,?,?,?,?,?,?)
+		ON CONFLICT(kind,key) DO UPDATE SET node=excluded.node,seq=excluded.seq,hlc=excluded.hlc,del=excluded.del,doc=excluded.doc
+		WHERE (excluded.hlc,excluded.node)>(entities.hlc,entities.node)`,
+		r.Kind, r.Key, r.Node, r.Seq, r.HLC, r.Del, []byte(r.Doc))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
+	switch r.Kind {
+	case KVersion:
+		return applyVersion(t, r)
+	case KPlace:
+		return applyPlace(t, r)
+	}
+	return nil
+}
+
+// Vector zwraca stan wiedzy tego node'a.
+func (s *Store) Vector() (map[string]int64, error) { return readVec(s.DB) }
+
+type queryer interface {
+	Query(string, ...any) (*sql.Rows, error)
+}
+
+func readVec(q queryer) (map[string]int64, error) {
+	rows, err := q.Query(`SELECT node,seq FROM vector`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	m := map[string]int64{}
+	for rows.Next() {
+		var n string
+		var q int64
+		if err := rows.Scan(&n, &q); err != nil {
+			return nil, err
+		}
+		m[n] = q
+	}
+	return m, rows.Err()
+}
+
+// Since przekazuje rekordy nieznane posiadaczowi wektora have i zwraca wektor,
+// do którego odbiorca będzie miał komplet.
+//
+// Czyta porcjami, bez wspólnej transakcji: odbiorca bywa wolny albo znika,
+// a otwarty odczyt nie pozwala SQLite skrócić dziennika WAL. Rekord zmieniony
+// w trakcie dostaje numer spoza wektora, więc dojdzie następnym razem.
+func (s *Store) Since(ctx context.Context, have map[string]int64, f func(Rec) error) (map[string]int64, error) {
+	vec, err := readVec(s.DB)
+	if err != nil {
+		return nil, err
+	}
+	for node, last := range vec {
+		for at := have[node]; at < last; {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			l, err := s.journal(node, at, last)
+			if err != nil {
+				return nil, err
+			}
+			if len(l) == 0 {
+				break
+			}
+			for _, r := range l {
+				if err := f(r); err != nil {
+					return nil, err
+				}
+			}
+			at = l[len(l)-1].Seq
+		}
+	}
+	return vec, nil
+}
+
+const sincePage = 500
+
+// journal czyta porcję dziennika autora: numery z przedziału (after, last].
+func (s *Store) journal(node string, after, last int64) ([]Rec, error) {
+	rows, err := s.DB.Query(`SELECT kind,key,node,seq,hlc,del,doc FROM entities WHERE node=? AND seq>? AND seq<=? ORDER BY seq LIMIT ?`, node, after, last, sincePage)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var o []Rec
+	for rows.Next() {
+		var r Rec
+		var doc []byte
+		if err := rows.Scan(&r.Kind, &r.Key, &r.Node, &r.Seq, &r.HLC, &r.Del, &doc); err != nil {
+			return nil, err
+		}
+		r.Doc = doc
+		o = append(o, r)
+	}
+	return o, rows.Err()
+}
+
+// ApplyRemote stosuje cudze rekordy. vec podaje się dopiero z ostatnią paczką.
+func (s *Store) ApplyRemote(recs []Rec, vec map[string]int64) error {
+	s.mu.Lock()
+	err := s.tx(func(t *sql.Tx) error { return s.applyAll(t, recs, vec) })
+	s.mu.Unlock()
+	if err == nil && s.OnChange != nil {
+		s.OnChange(recs)
+	}
+	return err
+}
+
+func (s *Store) applyAll(t *sql.Tx, recs []Rec, vec map[string]int64) error {
+	for _, r := range recs {
+		if r.HLC > s.hlc {
+			s.hlc = r.HLC
+		}
+		if err := apply(t, r); err != nil {
+			return err
+		}
+	}
+	for n, q := range vec {
+		if n == s.Node && q > s.seq {
+			// Sieć zna nasze nowsze wpisy: baza została cofnięta do kopii.
+			// Numeracja musi iść dalej, bo inaczej nowe wpisy by przepadły.
+			s.seq = q
+		}
+		if err := setVec(t, n, q); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ApplyPush stosuje ciągły fragment dziennika jednego autora.
+// ok=false: brakuje wcześniejszych wpisów i trzeba pobrać całość.
+// fresh=false: wszystko było już znane, więc nie ma czego przekazywać dalej.
+func (s *Store) ApplyPush(recs []Rec) (ok, fresh bool, err error) {
+	if len(recs) == 0 {
+		return true, false, nil
+	}
+	s.mu.Lock()
+	node, first, last := recs[0].Node, recs[0].Seq, recs[len(recs)-1].Seq
+	for i, r := range recs {
+		if r.Node != node || r.Seq != first+int64(i) {
+			s.mu.Unlock()
+			return false, false, errors.New("nieciągła paczka zmian")
+		}
+	}
+	err = s.tx(func(t *sql.Tx) error {
+		var have int64
+		if err := t.QueryRow(`SELECT seq FROM vector WHERE node=?`, node).Scan(&have); err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if have < first-1 {
+			return nil
+		}
+		ok = true
+		if fresh = have < last; !fresh {
+			return nil
+		}
+		return s.applyAll(t, recs, map[string]int64{node: last})
+	})
+	s.mu.Unlock()
+	if err == nil && fresh && s.OnChange != nil {
+		s.OnChange(recs)
+	}
+	return ok, fresh, err
+}
+
+// Get odczytuje dokument rekordu.
+func (s *Store) Get(kind, key string, out any) error {
+	var b []byte
+	err := s.DB.QueryRow(`SELECT doc FROM entities WHERE kind=? AND key=? AND del=0`, kind, key).Scan(&b)
+	if err == sql.ErrNoRows {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, out)
+}
+
+// All zwraca wszystkie żywe dokumenty danego rodzaju.
+func All[T any](s *Store, kind string) (map[string]T, error) {
+	rows, err := s.DB.Query(`SELECT key,doc FROM entities WHERE kind=? AND del=0`, kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	m := map[string]T{}
+	for rows.Next() {
+		var k string
+		var b []byte
+		var v T
+		if err := rows.Scan(&k, &b); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(b, &v); err != nil {
+			return nil, fmt.Errorf("%s/%s: %w", kind, k, err)
+		}
+		m[k] = v
+	}
+	return m, rows.Err()
+}
+
+func (s *Store) LocalGet(k string) ([]byte, error) {
+	var b []byte
+	err := s.DB.QueryRow(`SELECT v FROM local WHERE k=?`, k).Scan(&b)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	return b, err
+}
+
+func (s *Store) LocalSet(k string, v []byte) error {
+	return s.Tx(func(t *sql.Tx) error {
+		_, err := t.Exec(`INSERT INTO local VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
+		return err
+	})
+}
+
+// Snapshot zapisuje spójną kopię bazy do pliku.
+func (s *Store) Snapshot(path string) error {
+	_, err := s.DB.Exec(`VACUUM INTO ?`, path)
+	return err
+}
+
+func (s *Store) Event(level, src, format string, a ...any) {
+	msg := fmt.Sprintf(format, a...)
+	s.Tx(func(t *sql.Tx) error {
+		if _, err := t.Exec(`INSERT INTO events(ts,level,src,msg) VALUES(?,?,?,?)`, time.Now().UnixMilli(), level, src, msg); err != nil {
+			return err
+		}
+		_, err := t.Exec(`DELETE FROM events WHERE id<=(SELECT MAX(id) FROM events)-5000`)
+		return err
+	})
+}
