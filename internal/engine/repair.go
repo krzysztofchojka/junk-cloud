@@ -132,7 +132,7 @@ func (e *Engine) repair() error {
 					seen[m.vid] = true
 					e.findHome(m.vid, b.Mirror[i])
 				}
-				w := e.writable(m.vid, b.Mirror[i], m.size)
+				w := e.writable(b, m.vid, b.Mirror[i], m.size)
 				if len(w) == 0 || !e.mine(m) {
 					continue
 				}
@@ -290,7 +290,7 @@ func (e *Engine) GC(now time.Time) error {
 			return err
 		}
 	}
-	return e.drainDeletes()
+	return errors.Join(e.sweepDrafts(now), e.drainDeletes())
 }
 
 func (e *Engine) purgeBucket(bucket string, before int64, all bool) error {
@@ -609,7 +609,7 @@ func (e *Engine) Backup(ctx context.Context) error {
 	var errs []error
 	n := 0
 	for _, p := range e.allProvs() {
-		if p.P.State != "" {
+		if p.P.State != "" || p.P.Type == "guest" { // znajomy nie dostaje bazy, nawet zaszyfrowanej
 			continue
 		}
 		if _, err := p.Put(ctx, name, st.Size(), func() (io.ReadCloser, error) { return os.Open(enc) }); err != nil {

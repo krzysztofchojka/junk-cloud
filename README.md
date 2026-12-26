@@ -6,7 +6,7 @@
 
 ![Pulpit](docs/img/pulpit.png)
 
-> Wersja 0.7.0, wczesna. Nie trzymaj tu jeszcze jedynej kopii ważnych danych.
+> Wersja 0.8.0, wczesna. Nie trzymaj tu jeszcze jedynej kopii ważnych danych.
 
 ## Co potrafi
 
@@ -15,6 +15,7 @@
 - **Suma miejsca:** 3 dyski po 50 GB jako jeden bucket 150 GB. Pliki nie są cięte między dyski, więc awaria zabiera tylko to, co leżało na zepsutym. Kopie i sumę można łączyć.
 - **Szyfruje** treść (AES-256-GCM) i ukrywa nazwy, zanim cokolwiek opuści serwer.
 - **Kilka serwerów, jedna sieć:** ustawienia i lista plików są wspólne, a serwery bez publicznego adresu też działają.
+- **Dyski znajomych:** znajomy udostępnia miejsce i widzi tylko statystyki. Możesz mu dać konto do własnych bucketów, z limitem na każdym dysku ([opis](docs/znajomi.md)).
 - **Cache z limitem** i wyprzedzanie odczytu dla HLS, dzięki którym wolny dostawca nie zacina filmu.
 - **Małe pliki w paczkach** u dostawców, którzy ich nie lubią.
 - **Własne API:** aplikacja pyta o serwery z jej bucketem i wybiera najszybszy ([docs/api.md](docs/api.md), w panelu pod `/docs/`, bez logowania).
@@ -28,7 +29,7 @@
 
 - **[Jak uruchomić całość](docs/poradnik.md):** plan, domena, kilka serwerów, dyski, pierwsza aplikacja.
 - **[Instalacja jednego serwera](docs/instalacja.md):** od pustego systemu do działającej usługi, także na macOS.
-
+- **[Znajomi](docs/znajomi.md):** cudzy dysk w Twojej sieci i miejsce dla znajomego.
 
 W skrócie, na Ubuntu lub Debianie (x86-64 i ARM64):
 
@@ -123,6 +124,8 @@ VPN nie jest potrzebny. Serwery łączą się przez port 443 tego, który ma dom
 |---|---|---|
 | Publiczny | 443 | aplikacje i panel łączą się z nim z internetu |
 | Za NAT-em, „tylko dyski” | nic | sam łączy się z publicznymi i udostępnia im swoje dyski; bezpośrednio działa w sieci lokalnej |
+
+Oba rodzaje to pełne serwery: mają klucze i całą bazę. Na cudzym komputerze postaw [skarbiec](docs/znajomi.md).
 
 Dane z dysku za NAT-em idą przez łącze tego serwera, więc odczyt z zewnątrz ogranicza jego prędkość wysyłania. W sieci musi być co najmniej jeden serwer publiczny.
 
@@ -260,6 +263,7 @@ make test-live   # używa kont z .env (wzór: .env.example); pisze tylko w folde
 | `internal/engine` | kawałki, kopie, cache, naprawa, paczki, sprzątanie |
 | `internal/cluster` | połączenia i synchronizacja serwerów |
 | `internal/store` | baza SQLite z replikowanymi rekordami |
+| `internal/vault` | skarbiec: strona komputera znajomego |
 | `internal/s3api`, `internal/dav`, `internal/gate` | S3, WebDAV, SFTP i FTP |
 | `internal/nodes` | adresy usług i sprawdzanie domen |
 | `internal/dns` | rekordy w Cloudflare |

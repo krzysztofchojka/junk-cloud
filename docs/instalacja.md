@@ -52,8 +52,8 @@ Zostaw okno z instalatorem otwarte do końca kreatora.
 
 | Krok | Co wybrać |
 |---|---|
-| Sieć | **Dołącz do istniejącej**: domena sieci lub adres serwera (np. `https://cloud.example.com`), konto, hasło i kod 2FA. **Załóż nową**: tylko dla pierwszego serwera, z domeną sieci |
-| Rola | **Publiczny serwer**, gdy ma publiczne IP lub przekierowany port 443. **Tylko dyski**, gdy stoi za NAT-em; wtedy kroki do „Dyski” znikają |
+| Sieć | **Udostępnij dysk znajomemu**: masz zaproszenie do skarbca ([opis](znajomi.md)). **Dołącz do istniejącej**: domena sieci lub adres serwera (np. `https://cloud.example.com`), konto, hasło i kod 2FA. **Załóż nową**: tylko dla pierwszego serwera, z domeną sieci |
+| Rola | **Publiczny serwer**, gdy ma publiczne IP lub przekierowany port 443. **Tylko dyski**, gdy stoi za NAT-em; wtedy kroki do „Dyski” znikają. To nadal pełny serwer z kluczami, więc tylko na własnym komputerze |
 | Domena | krótka nazwa, np. `abc0`. Z tokenem Cloudflare rekord doda się sam |
 | HTTPS | **junk-cloud sam**, gdy port 443 jest wolny. **Mam już proxy**, gdy działa tam nginx lub Nginx Proxy Manager; dostaniesz gotowe ustawienia |
 | Sprawdzenie | inny serwer sprawdza domenę i porty z zewnątrz |
@@ -76,7 +76,7 @@ W panelu (Serwery) nowy serwer powinien być „online”.
 | Co | Jak |
 |---|---|
 | Aktualizacja | komenda z punktu 2 z `sh -s update` zamiast `sh` na końcu |
-| Konkretna wersja | `… \| sudo JC_VERSION=v0.7.1 sh -s update` |
+| Konkretna wersja | `… \| sudo JC_VERSION=v0.8.0 sh -s update` |
 | Powrót do kreatora | panel → Serwery → Kreator serwera |
 | Log | `journalctl -u junk-cloud -f` |
 | Ustawienia | `/etc/junk-cloud/config.toml`, potem `sudo systemctl restart junk-cloud` |
@@ -95,7 +95,7 @@ Te same komendy co w punkcie 2, ale **bez `sudo`**: na końcu `| sh`. Działa na
 ## Nowe wydanie (dla opiekuna repozytorium)
 
 ```sh
-git tag v0.7.1 && git push origin main v0.7.1
+git tag v0.8.0 && git push origin main v0.8.0
 ```
 
 GitHub uruchomi testy, zainstaluje program na próbę na Ubuntu, uruchomi go na Debianie i dopiero wtedy opublikuje pliki. Lokalnie te same pliki tworzy `make -j4 packages` (wynik w `dist/packages`).

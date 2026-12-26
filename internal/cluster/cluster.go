@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +38,8 @@ type Cluster struct {
 	wg    sync.WaitGroup
 	mu    sync.Mutex
 	peers map[string]*peer
+	// guests: skarbce znajomych, osobno od serwerów; ostatnie połączenie jest najświeższe
+	guests map[string][]*guestConn
 
 	changed time.Time // ostatnia zmiana listy sąsiadów
 	pullMu  sync.Mutex
@@ -49,6 +52,7 @@ type hello struct {
 	Version string           `json:"version"`
 	Time    int64            `json:"time"`
 	Peers   []string         `json:"peers"`
+	Guests  []string         `json:"guests,omitempty"` // skarbce połączone z tym node'em
 	Vec     map[string]int64 `json:"vec"`
 }
 
@@ -124,8 +128,13 @@ func (c *Cluster) accept(raw net.Conn) error {
 		return err
 	}
 	raw.SetDeadline(time.Time{})
-	if string(kind[:]) == "join" {
+	switch string(kind[:]) {
+	case "join":
 		return c.serveJoin(t, fp)
+	case guestJoin:
+		return c.serveGuestJoin(t, fp)
+	case guestLink:
+		return c.acceptGuest(t, fp, raw.RemoteAddr().String())
 	}
 	n, ok := c.nodes()[fp[:32]]
 	if !ok || n.Revoked || n.Cert != fp {
@@ -151,6 +160,7 @@ func yconf() *yamux.Config {
 
 func (c *Cluster) dialLoop() {
 	for {
+		c.dropGuests()
 		for id, n := range c.nodes() {
 			if id == c.ID.ID {
 				continue
@@ -228,11 +238,7 @@ func (c *Cluster) dial(id, fp, addr, kind string) error {
 }
 
 func (c *Cluster) attach(id, kind string, y *yamux.Session, addr string) {
-	s := &sess{kind: kind, y: y}
-	s.hc = &http.Client{Transport: &http.Transport{
-		DialContext:         func(context.Context, string, string) (net.Conn, error) { return y.Open() },
-		MaxIdleConnsPerHost: 32, IdleConnTimeout: 30 * time.Second, DisableCompression: true,
-	}}
+	s := newSess(kind, y)
 	c.mu.Lock()
 	if c.ctx.Err() != nil {
 		c.mu.Unlock()
@@ -250,20 +256,10 @@ func (c *Cluster) attach(id, kind string, y *yamux.Session, addr string) {
 	}
 	p.sess = append(p.sess, s)
 	c.mu.Unlock()
-	srv := &http.Server{Handler: c.handler(id), ReadHeaderTimeout: 30 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
 	c.spawn(func() {
-		srv.Serve(y)
-		srv.Close()
-		y.Close()
+		serveMux(c.ctx, y, c.handler(id))
 		c.detach(p, s)
 	})
-	go func() {
-		select {
-		case <-c.ctx.Done():
-			y.Close()
-		case <-y.CloseChan():
-		}
-	}()
 }
 
 func (c *Cluster) detach(p *peer, s *sess) {
@@ -326,6 +322,12 @@ func (c *Cluster) session(id, kind string, strict bool) *sess {
 	defer c.mu.Unlock()
 	p := c.peers[id]
 	if p == nil {
+		l := c.guests[id]
+		for i := len(l) - 1; i >= 0; i-- {
+			if !l[i].y.IsClosed() {
+				return l[i].sess
+			}
+		}
 		return nil
 	}
 	var any *sess
@@ -396,10 +398,8 @@ func (c *Cluster) via(id string) string {
 	defer c.mu.Unlock()
 	best, rtt := "", time.Duration(1<<62)
 	for pid, p := range c.peers {
-		for _, x := range p.hello.Peers {
-			if x == id && p.rtt < rtt {
-				best, rtt = pid, p.rtt
-			}
+		if p.rtt < rtt && (slices.Contains(p.hello.Peers, id) || slices.Contains(p.hello.Guests, id)) {
+			best, rtt = pid, p.rtt
 		}
 	}
 	return best
@@ -445,7 +445,7 @@ func (c *Cluster) call(ctx context.Context, id, kind, method, path string, body 
 
 func (c *Cluster) me() hello {
 	v, _ := c.S.Vector()
-	return hello{ID: c.ID.ID, Name: c.Name, Version: c.Version, Time: time.Now().UnixMilli(), Peers: c.direct(), Vec: v}
+	return hello{ID: c.ID.ID, Name: c.Name, Version: c.Version, Time: time.Now().UnixMilli(), Peers: c.direct(), Guests: c.guestIDs(), Vec: v}
 }
 
 // peerLoop: powitanie co 10 s, wyrównywanie baz i wypychanie zmian na żywo.

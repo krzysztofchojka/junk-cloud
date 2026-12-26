@@ -64,10 +64,10 @@ func Login(e *engine.Engine, svc, addr, id, pass string) (*FS, error) {
 }
 
 func login(e *engine.Engine, svc, id, pass string) (*FS, error) {
-	var k store.S3Key
+	k, err := s3api.Key(e, id)
 	var sec string
-	if id == "" || e.S.Get(store.KS3Key, id, &k) != nil || e.Unseal(k.Secret, s3api.SecretAAD(id), &sec) != nil ||
-		subtle.ConstantTimeCompare([]byte(sec), []byte(pass)) != 1 || !s3api.Active(&k) {
+	if id == "" || err != nil || e.Unseal(k.Secret, s3api.SecretAAD(id), &sec) != nil ||
+		subtle.ConstantTimeCompare([]byte(sec), []byte(pass)) != 1 || !s3api.Active(k) {
 		return nil, ErrLogin
 	}
 	return &FS{e, id, svc}, nil
@@ -76,8 +76,8 @@ func login(e *engine.Engine, svc, id, pass string) (*FS, error) {
 // key czyta uprawnienia na nowo przy każdej operacji, żeby zmiana klucza
 // działała też w otwartych sesjach.
 func (f *FS) key() *store.S3Key {
-	k := &store.S3Key{}
-	if f.e.S.Get(store.KS3Key, f.id, k) != nil || !s3api.Active(k) {
+	k, err := s3api.Key(f.e, f.id)
+	if err != nil || !s3api.Active(k) {
 		return &store.S3Key{}
 	}
 	return k

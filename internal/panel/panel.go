@@ -68,7 +68,9 @@ func (e httpErr) Error() string { return e.msg }
 
 func bad(m string) error { return httpErr{400, m} }
 
-var levels = map[string]int{"viewer": 1, "operator": 2, "admin": 3}
+// Znajomy stoi najniżej: wchodzi tylko tam, gdzie wpisano wprost store.Friend,
+// a te operacje same sprawdzają, czy bucket lub klucz jest jego.
+var levels = map[string]int{store.Friend: 1, "viewer": 2, "operator": 3, "admin": 4}
 
 // handle rejestruje operację API z wymaganą rolą ("" = bez logowania).
 func handle[T any](p *Panel, pat, role string, f func(w http.ResponseWriter, r *http.Request, u *store.User, in T) (any, error)) {
@@ -138,6 +140,7 @@ func (p *Panel) Init() http.Handler {
 	p.mux = http.NewServeMux()
 	p.routes()
 	p.wizardRoutes()
+	p.guestRoutes()
 	p.static()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -260,16 +263,16 @@ func (p *Panel) routes() {
 	handle(p, "POST /api/passkey/login", "", func(w http.ResponseWriter, r *http.Request, _ *store.User, in passkeyReply) (any, error) {
 		return p.passkeyLogin(w, r, in)
 	})
-	handle(p, "POST /api/me/passkey/start", "viewer", func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ Pass, Name string }) (any, error) {
+	handle(p, "POST /api/me/passkey/start", store.Friend, func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ Pass, Name string }) (any, error) {
 		if err := p.confirm2(u, in.Pass); err != nil {
 			return nil, err
 		}
 		return p.passkeyStart(r, u, in.Name)
 	})
-	handle(p, "POST /api/me/passkey/add", "viewer", func(w http.ResponseWriter, r *http.Request, u *store.User, in passkeyReply) (any, error) {
+	handle(p, "POST /api/me/passkey/add", store.Friend, func(w http.ResponseWriter, r *http.Request, u *store.User, in passkeyReply) (any, error) {
 		return p.passkeyAdd(r, u, in)
 	})
-	handle(p, "POST /api/me/passkey/delete", "viewer", func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ ID string }) (any, error) {
+	handle(p, "POST /api/me/passkey/delete", store.Friend, func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ ID string }) (any, error) {
 		u.Passkeys = slices.DeleteFunc(u.Passkeys, func(k store.Passkey) bool { return k.ID == in.ID })
 		p.S.Event("warn", "logowanie", "%s usunął(-ęła) passkey", u.Name)
 		return nil, p.S.Put(store.Write{Kind: store.KUser, Key: u.Name, Doc: u})
@@ -309,7 +312,7 @@ func (p *Panel) routes() {
 		p.S.Event("info", "sieć", "%s zmienił(a) adresy serwera %s", u.Name, n.Name)
 		return nil, p.S.Put(store.Write{Kind: store.KAddr, Key: n.ID, Doc: a})
 	})
-	handle(p, "POST /api/logout", "viewer", func(w http.ResponseWriter, r *http.Request, u *store.User, _ none) (any, error) {
+	handle(p, "POST /api/logout", store.Friend, func(w http.ResponseWriter, r *http.Request, u *store.User, _ none) (any, error) {
 		var ws []store.Write
 		for _, c := range cookies(r) {
 			ws = append(ws, store.Write{Kind: store.KSession, Key: hash(c)})
@@ -317,12 +320,17 @@ func (p *Panel) routes() {
 		p.cookie(w, r, "", -1)
 		return nil, p.S.Put(ws...)
 	})
-	handle(p, "GET /api/state", "viewer", func(w http.ResponseWriter, r *http.Request, u *store.User, _ none) (any, error) { return p.state(u) })
-	handle(p, "GET /api/events", "viewer", func(w http.ResponseWriter, r *http.Request, u *store.User, _ none) (any, error) { return p.events(300) })
-	handle(p, "GET /api/objects", "viewer", func(w http.ResponseWriter, r *http.Request, u *store.User, _ none) (any, error) {
-		return p.objects(r.URL.Query())
+	handle(p, "GET /api/state", store.Friend, func(w http.ResponseWriter, r *http.Request, u *store.User, _ none) (any, error) {
+		if isFriend(u) {
+			return p.friendState(u)
+		}
+		return p.state(u)
 	})
-	handle(p, "POST /api/me/password", "viewer", func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ Old, New string }) (any, error) {
+	handle(p, "GET /api/events", "viewer", func(w http.ResponseWriter, r *http.Request, u *store.User, _ none) (any, error) { return p.events(300) })
+	handle(p, "GET /api/objects", store.Friend, func(w http.ResponseWriter, r *http.Request, u *store.User, _ none) (any, error) {
+		return p.userObjects(u, r.URL.Query())
+	})
+	handle(p, "POST /api/me/password", store.Friend, func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ Old, New string }) (any, error) {
 		if err := p.confirm2(u, in.Old); err != nil {
 			return nil, err
 		}
@@ -337,19 +345,19 @@ func (p *Panel) routes() {
 		}
 		return p.start(w, r, u) // ta przeglądarka dostaje nową sesję
 	})
-	handle(p, "POST /api/me/fav", "viewer", func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ Buckets []string }) (any, error) {
+	handle(p, "POST /api/me/fav", store.Friend, func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ Buckets []string }) (any, error) {
 		if len(in.Buckets) > 1000 {
 			return nil, bad("Za dużo ulubionych.")
 		}
 		return nil, p.S.Put(store.Write{Kind: store.KFav, Key: u.Name, Doc: in.Buckets})
 	})
-	handle(p, "POST /api/me/totp/start", "viewer", func(w http.ResponseWriter, r *http.Request, u *store.User, _ none) (any, error) {
+	handle(p, "POST /api/me/totp/start", store.Friend, func(w http.ResponseWriter, r *http.Request, u *store.User, _ none) (any, error) {
 		return p.totpStart(u)
 	})
-	handle(p, "POST /api/me/totp/enable", "viewer", func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ Code string }) (any, error) {
+	handle(p, "POST /api/me/totp/enable", store.Friend, func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ Code string }) (any, error) {
 		return p.totpEnable(u, in.Code)
 	})
-	handle(p, "POST /api/me/totp/disable", "viewer", func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ Pass string }) (any, error) {
+	handle(p, "POST /api/me/totp/disable", store.Friend, func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ Pass string }) (any, error) {
 		if err := p.confirm(u, in.Pass); err != nil {
 			return nil, err
 		}
@@ -362,27 +370,22 @@ func (p *Panel) routes() {
 	handle(p, "POST /api/provider/delete", "admin", func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ ID string }) (any, error) {
 		return nil, p.deleteProvider(in.ID)
 	})
-	handle(p, "POST /api/bucket", "operator", func(w http.ResponseWriter, r *http.Request, u *store.User, in bucketIn) (any, error) {
+	handle(p, "POST /api/bucket", store.Friend, func(w http.ResponseWriter, r *http.Request, u *store.User, in bucketIn) (any, error) {
+		if u.Role == "viewer" {
+			return nil, httpErr{403, "Twoja rola na to nie pozwala."}
+		}
 		return p.saveBucket(u, in)
 	})
-	handle(p, "POST /api/bucket/delete", "admin", func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ Name string }) (any, error) {
+	handle(p, "POST /api/bucket/delete", store.Friend, func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ Name string }) (any, error) {
+		if u.Role != "admin" && !isFriend(u) {
+			return nil, httpErr{403, "Twoja rola na to nie pozwala."}
+		}
+		if err := p.owns(u, in.Name); err != nil {
+			return nil, err
+		}
 		return nil, p.deleteBucket(in.Name)
 	})
-	handle(p, "POST /api/bucket/key", "admin", func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ Name, Pass string }) (any, error) {
-		if err := p.confirm(u, in.Pass); err != nil {
-			return nil, err
-		}
-		var b store.Bucket
-		if err := p.S.Get(store.KBucket, in.Name, &b); err != nil {
-			return nil, err
-		}
-		if !b.Encrypt {
-			return nil, bad("Ten bucket nie jest szyfrowany.")
-		}
-		k, err := crypt.OpenBox(p.Key, b.Key, "bucket/"+b.Name)
-		p.S.Event("warn", "klucze", "%s pobrał(a) klucz bucketu %s", u.Name, b.Name)
-		return map[string]string{"key": hex.EncodeToString(k)}, err
-	})
+	handle(p, "POST /api/bucket/key", store.Friend, p.bucketKey)
 	handle(p, "POST /api/kit", "admin", func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ Pass, KitPass string }) (any, error) {
 		if err := p.confirm(u, in.Pass); err != nil {
 			return nil, err
@@ -402,7 +405,13 @@ func (p *Panel) routes() {
 		p.S.Event("warn", "klucze", "%s pobrał(a) zestaw ratunkowy", u.Name)
 		return b, p.S.Put(store.Write{Kind: "meta", Key: "kit", Doc: kitInfo{time.Now().UnixMilli(), len(ps)}})
 	})
-	handle(p, "POST /api/key", "operator", func(w http.ResponseWriter, r *http.Request, u *store.User, in store.S3Key) (any, error) {
+	handle(p, "POST /api/key", store.Friend, func(w http.ResponseWriter, r *http.Request, u *store.User, in store.S3Key) (any, error) {
+		if u.Role == "viewer" {
+			return nil, httpErr{403, "Twoja rola na to nie pozwala."}
+		}
+		if err := p.friendKey(u, &in); err != nil {
+			return nil, err
+		}
 		if strings.TrimSpace(in.Name) == "" || len(in.Buckets) == 0 || !(in.Read || in.Write || in.Delete) {
 			return nil, bad("Podaj nazwę, co najmniej jeden bucket i jedno uprawnienie.")
 		}
@@ -418,7 +427,7 @@ func (p *Panel) routes() {
 			if err := p.S.Get(store.KS3Key, in.ID, &old); err != nil {
 				return nil, err
 			}
-			in.Owner, in.Secret = old.Owner, old.Secret
+			in.Owner, in.Secret, in.Friend = old.Owner, old.Secret, old.Friend
 			p.S.Event("info", "dostęp", "%s zmienił(a) uprawnienia klucza S3 %s", u.Name, in.Name)
 			return nil, p.S.Put(store.Write{Kind: store.KS3Key, Key: in.ID, Doc: in})
 		}
@@ -429,13 +438,20 @@ func (p *Panel) routes() {
 		p.S.Event("info", "dostęp", "%s utworzył(a) klucz S3 %s", u.Name, in.Name)
 		return map[string]string{"access_key": in.ID, "secret_key": sec}, p.S.Put(store.Write{Kind: store.KS3Key, Key: in.ID, Doc: in})
 	})
-	handle(p, "POST /api/key/delete", "operator", func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ ID string }) (any, error) {
+	handle(p, "POST /api/key/delete", store.Friend, func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ ID string }) (any, error) {
+		if u.Role == "viewer" {
+			return nil, httpErr{403, "Twoja rola na to nie pozwala."}
+		}
+		if err := p.ownsKey(u, in.ID); err != nil {
+			return nil, err
+		}
 		p.S.Event("info", "dostęp", "%s usunął/usunęła klucz S3 %s", u.Name, in.ID)
 		return nil, p.S.Put(store.Write{Kind: store.KS3Key, Key: in.ID})
 	})
 	handle(p, "POST /api/user", "admin", func(w http.ResponseWriter, r *http.Request, u *store.User, in struct {
 		Name, Role, Pass    string
 		Disabled, ResetTOTP bool
+		Grants              []store.Grant
 	}) (any, error) {
 		if !regexp.MustCompile(`^[a-zA-Z0-9._-]{2,32}$`).MatchString(in.Name) || levels[in.Role] == 0 {
 			return nil, bad("Zła nazwa konta albo rola.")
@@ -446,6 +462,24 @@ func (p *Panel) routes() {
 		x := store.User{Name: in.Name}
 		if err := p.S.Get(store.KUser, in.Name, &x); err != nil && in.Pass == "" {
 			return nil, bad("Nowe konto wymaga hasła.")
+		}
+		if in.Role == store.Friend && !friendName.MatchString(in.Name) {
+			return nil, bad("Nazwa konta znajomego: 2–20 znaków, małe litery, cyfry i myślniki. Od niej zaczną się nazwy jego bucketów.")
+		}
+		// Zmiana roli w miejscu przeniosłaby stare klucze i buckety pod nowe zasady.
+		if x.Role != "" && x.Role != in.Role && (x.Role == store.Friend || in.Role == store.Friend) {
+			return nil, bad("Konta znajomego nie da się zamienić na inne ani odwrotnie. Załóż osobne konto.")
+		}
+		if x.Grants = nil; in.Role == store.Friend {
+			if x.Role == "" {
+				if err := p.friendComes(&x); err != nil {
+					return nil, err
+				}
+			}
+			var err error
+			if x.Grants, err = p.friendGrants(in.Grants); err != nil {
+				return nil, err
+			}
 		}
 		x.Role, x.Disabled = in.Role, in.Disabled
 		if in.Pass != "" {
@@ -467,10 +501,14 @@ func (p *Panel) routes() {
 		if in.Name == u.Name {
 			return nil, bad("Nie możesz usunąć własnego konta.")
 		}
+		ws, err := p.friendLeaves(in.Name)
+		if err != nil {
+			return nil, err
+		}
 		if err := p.endSessions(in.Name); err != nil {
 			return nil, err
 		}
-		return nil, p.S.Put(store.Write{Kind: store.KUser, Key: in.Name})
+		return nil, p.S.Put(append(ws, store.Write{Kind: store.KUser, Key: in.Name})...)
 	})
 	handle(p, "POST /api/invite", "admin", func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ Addr string }) (any, error) {
 		if in.Addr == "" {
@@ -532,7 +570,7 @@ func failure(x store.Provider) string {
 		return x.Domain
 	}
 	switch x.Type {
-	case "local":
+	case "local", "guest":
 		return "node:" + x.Node
 	case "ftp", "sftp", "smb":
 		h := x.Params["host"]
@@ -652,11 +690,12 @@ func (p *Panel) state(u *store.User) (any, error) {
 		TOTP     bool         `json:"totp"`
 		Disabled bool         `json:"disabled"`
 		Passkeys []passkeyOut `json:"passkeys"`
+		Grants   []grantOut   `json:"grants,omitempty"`
 	}
 	users := []uOut{}
 	for _, x := range us {
 		if u.Role == "admin" || x.Name == u.Name {
-			users = append(users, uOut{x.Name, x.Role, len(x.TOTP) > 0, x.Disabled, passkeyList(&x)})
+			users = append(users, uOut{x.Name, x.Role, len(x.TOTP) > 0, x.Disabled, passkeyList(&x), p.grantsOf(&x)})
 		}
 	}
 	sort.Slice(users, func(i, j int) bool { return users[i].Name < users[j].Name })
@@ -668,8 +707,8 @@ func (p *Panel) state(u *store.User) (any, error) {
 	p.S.Get(store.KFav, u.Name, &fav)
 	ev, err := p.events(12)
 	return map[string]any{
-		"me":      uOut{u.Name, u.Role, len(u.TOTP) > 0, false, passkeyList(u)},
-		"summary": sum, "providers": provs, "buckets": bucks, "nodes": nodeL, "keys": keys, "users": users, "events": ev, "kit": kit, "alerts": al.Type, "fav": fav,
+		"me":      uOut{u.Name, u.Role, len(u.TOTP) > 0, false, passkeyList(u), nil},
+		"summary": sum, "providers": provs, "buckets": bucks, "nodes": nodeL, "guests": p.guests(), "keys": keys, "users": users, "events": ev, "kit": kit, "alerts": al.Type, "fav": fav,
 		"config": map[string]any{"cluster": p.Cfg.Cluster.Listen, "advertise": p.inviteAddrs(), "version": p.C.Version},
 	}, err
 }
@@ -819,7 +858,12 @@ func (p *Panel) saveProvider(ctx context.Context, in provIn) (any, error) {
 		}
 	}
 	x.Secret = p.E.Seal(sec, "provider/"+x.ID)
-	if x.Type == "local" {
+	if x.Type == cluster.GuestType {
+		if fresh {
+			return nil, bad("Skarbiec znajomego dodaje się zaproszeniem (Serwery → Zaproś znajomego z dyskiem).")
+		}
+		x.Node, x.Params, x.Secret, x.Pack = old.Node, old.Params, old.Secret, old.Pack
+	} else if x.Type == "local" {
 		if x.Node == "" {
 			x.Node = p.S.Node
 		}
@@ -902,6 +946,13 @@ func (p *Panel) deleteProvider(id string) error {
 		return bad("Nadal są tu dane. Poczekaj, aż przeniosą się na inne dyski, albo oznacz providera jako martwego.")
 	}
 	p.S.Event("warn", x.Name, "usunięto providera")
+	var g store.Guest
+	if x.Type == cluster.GuestType && p.S.Get(store.KGuest, x.Node, &g) == nil && !g.Revoked {
+		g.Revoked = true
+		if err := p.S.Put(store.Write{Kind: store.KGuest, Key: g.ID, Doc: g}); err != nil {
+			return err
+		}
+	}
 	return p.S.Put(store.Write{Kind: store.KProvider, Key: id})
 }
 
@@ -919,6 +970,10 @@ func (p *Panel) saveBucket(u *store.User, in bucketIn) (any, error) {
 	if !bucketName.MatchString(b.Name) {
 		return nil, bad("Nazwa: 3–63 znaki, małe litery, cyfry i myślniki.")
 	}
+	// Przed pytaniem, czy bucket istnieje: znajomy nie pozna cudzych nazw.
+	if isFriend(u) && !strings.HasPrefix(b.Name, u.BucketPrefix()) {
+		return nil, bad("Nazwy Twoich bucketów zaczynają się od " + u.BucketPrefix())
+	}
 	var old store.Bucket
 	err := p.S.Get(store.KBucket, b.Name, &old)
 	exists := err == nil
@@ -927,6 +982,14 @@ func (p *Panel) saveBucket(u *store.User, in bucketIn) (any, error) {
 	}
 	if !in.Create && !exists {
 		return nil, store.ErrNotFound
+	}
+	if isFriend(u) {
+		if exists && old.Owner != u.Name {
+			return nil, store.ErrNotFound
+		}
+		if err := p.friendBucket(u, &b, !exists); err != nil {
+			return nil, err
+		}
 	}
 	if b.ChunkSize < 1<<20 || b.ChunkSize > 256<<20 || b.ReadAhead < 0 || b.ReadAhead > 32 || b.KeepDays < 0 || b.Quota < 0 {
 		return nil, bad("Wartości poza zakresem: kawałek 1–256 MiB, wyprzedzenie 0–32.")
@@ -987,6 +1050,14 @@ func (p *Panel) saveBucket(u *store.User, in bucketIn) (any, error) {
 		b.Created, b.Owner = time.Now().UnixMilli(), u.Name
 		b.Key = nil
 	}
+	owner := u
+	if b.Owner != u.Name {
+		owner = &store.User{}
+		p.S.Get(store.KUser, b.Owner, owner)
+	}
+	if err := guestRules(b, ps, owner); err != nil {
+		return nil, err
+	}
 	if in.Plan {
 		sets, err := p.S.Cover(b.Name)
 		if err != nil {
@@ -1010,6 +1081,9 @@ func (p *Panel) saveBucket(u *store.User, in bucketIn) (any, error) {
 	if !exists && b.Encrypt {
 		var kit kitInfo
 		if p.S.Get("meta", "kit", &kit) != nil {
+			if isFriend(u) {
+				return nil, httpErr{409, "Właściciel sieci musi najpierw pobrać zestaw ratunkowy. Daj mu znać."}
+			}
 			return nil, httpErr{409, "Najpierw pobierz zestaw ratunkowy (Dostęp → Klucze ratunkowe). Bez niego po awarii serwera szyfrowanych danych nie da się odzyskać."}
 		}
 		key := crypt.Random(32)

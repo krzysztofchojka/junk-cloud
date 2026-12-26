@@ -3,7 +3,7 @@
 #   Linux:  curl -fsSL ADRES/get.sh | sudo sh               kreator nowego serwera
 #           curl -fsSL ADRES/get.sh | sudo sh -s update     nowa wersja programu
 #   macOS:  curl -fsSL ADRES/get.sh | sh                    do testów, bez usługi
-# Zmienne: GITHUB_TOKEN (prywatne repozytorium), JC_VERSION (np. v0.7.1).
+# Zmienne: GITHUB_TOKEN (prywatne repozytorium), JC_VERSION (np. v0.8.0).
 # Pobrane pliki zostają w katalogu tymczasowym, który system czyści sam.
 set -eu
 

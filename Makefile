@@ -1,5 +1,5 @@
 GO ?= $(shell command -v go || echo $(HOME)/sdk/go/bin/go)
-VERSION ?= 0.7.1
+VERSION ?= 0.8.0
 LD = -s -w -X main.version=$(VERSION)
 
 .PHONY: build release packages site site-deploy test test-live

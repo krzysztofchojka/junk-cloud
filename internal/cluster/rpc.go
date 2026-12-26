@@ -208,7 +208,11 @@ func (r *remote) Get(ctx context.Context, blob, _ string, off, n int64) (io.Read
 	if err != nil {
 		return nil, err
 	}
-	return rs.Body, nil
+	// Druga strona może być cudza: nie przyjmujemy więcej, niż prosiliśmy.
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.LimitReader(rs.Body, n), rs.Body}, nil
 }
 
 func (r *remote) Delete(ctx context.Context, blob, _ string) error {
@@ -225,7 +229,7 @@ func (r *remote) List(ctx context.Context, dir string) (l []string, err error) {
 		return nil, err
 	}
 	defer rs.Body.Close()
-	return l, json.NewDecoder(rs.Body).Decode(&l)
+	return l, json.NewDecoder(io.LimitReader(rs.Body, 64<<20)).Decode(&l)
 }
 
 func (r *remote) Ping(ctx context.Context) (u provider.Usage, err error) {
@@ -234,7 +238,7 @@ func (r *remote) Ping(ctx context.Context) (u provider.Usage, err error) {
 		return u, err
 	}
 	defer rs.Body.Close()
-	return u, json.NewDecoder(rs.Body).Decode(&u)
+	return u, json.NewDecoder(io.LimitReader(rs.Body, 4<<10)).Decode(&u)
 }
 
 type joinReq struct {

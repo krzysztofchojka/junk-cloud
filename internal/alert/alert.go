@@ -64,7 +64,7 @@ func problems(e *engine.Engine, name func(string) string) map[string]string {
 			continue
 		}
 		s := e.ProvStatus(id)
-		if s.State == "offline" && (p.Node == "" || on[p.Node]) { // o padłym serwerze jest osobna wiadomość
+		if s.State == "offline" && (p.Node == "" || on[p.Node] || p.Type == "guest") { // o padłym serwerze jest osobna wiadomość
 			m["prov/"+id] = "Dysk " + p.Name + " nie odpowiada"
 		}
 		used, lim := s.Usage.Used, s.Usage.Limit

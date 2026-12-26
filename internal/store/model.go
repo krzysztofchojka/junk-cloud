@@ -19,6 +19,7 @@ const (
 	KAddr     = "addr"    // klucz: ID node'a
 	KFav      = "fav"     // klucz: konto; ulubione buckety w panelu
 	KSession  = "session" // klucz: skrót ciasteczka panelu
+	KGuest    = "guest"   // skarbiec znajomego; klucz: ID z jego klucza
 )
 
 type Node struct {
@@ -32,6 +33,18 @@ type Node struct {
 	// Svc ogłasza sam node przy starcie. Same proste pola: Node musi dać się
 	// porównać przez ==.
 	Svc Services `json:"svc,omitzero"`
+}
+
+// Guest to cudzy komputer, który tylko przechowuje kawałki. Celowo nie jest to
+// Node: nie dostaje klucza ani bazy, a wersje, które go nie znają, go odrzucą.
+type Guest struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Cert     string `json:"cert"`
+	Provider string `json:"provider"`
+	Created  int64  `json:"created"`
+	Revoked  bool   `json:"revoked,omitempty"`
+	Leaving  bool   `json:"leaving,omitempty"` // zapowiedział odejście
 }
 
 // Services to adresy nasłuchu z pliku ustawień node'a ("" = wyłączone).
@@ -63,7 +76,7 @@ type Addr struct {
 type Provider struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
-	Type string `json:"type"` // local | s3 | filejump
+	Type string `json:"type"` // local | guest | s3 | filejump
 	Root string `json:"root"` // folder junk-cloud u providera
 	// Node: dla local właściciel dysku; pusty = każdy node łączy się sam.
 	Node     string            `json:"node,omitempty"`
@@ -101,14 +114,39 @@ type Bucket struct {
 
 type User struct {
 	Name     string    `json:"name"`
-	Role     string    `json:"role"` // admin | operator | viewer
+	Role     string    `json:"role"` // admin | operator | viewer | friend
 	Hash     []byte    `json:"hash"`
 	Salt     []byte    `json:"salt"`
 	TOTP     []byte    `json:"totp,omitempty"` // zapieczętowany
 	Recovery []string  `json:"recovery,omitempty"`
 	Disabled bool      `json:"disabled,omitempty"`
 	Passkeys []Passkey `json:"passkeys,omitempty"`
+	Grants   []Grant   `json:"grants,omitempty"` // tylko friend
 }
+
+// Friend to rola cudzego konta: widzi i zmienia tylko własne buckety i klucze,
+// a pisać może wyłącznie na dyski z Grants. Starsze wersje programu nie znają
+// tej roli, więc nie wpuszczą jej nigdzie.
+const Friend = "friend"
+
+type Grant struct {
+	Provider string `json:"provider"`
+	Max      int64  `json:"max,omitempty"` // bajty; 0 = bez limitu
+	Own      bool   `json:"own,omitempty"` // to skarbiec tej osoby
+}
+
+func (u *User) Grant(prov string) (Grant, bool) {
+	for _, g := range u.Grants {
+		if g.Provider == prov {
+			return g, true
+		}
+	}
+	return Grant{}, false
+}
+
+// BucketPrefix: tak zaczynają się nazwy bucketów znajomego, więc nie zderzą się
+// z cudzymi i nie zdradzą, jakie już istnieją.
+func (u *User) BucketPrefix() string { return u.Name + "-" }
 
 type Passkey struct {
 	ID      string          `json:"id"`
@@ -136,7 +174,8 @@ type S3Key struct {
 	Write   bool     `json:"write"`
 	Delete  bool     `json:"delete"`
 	Expires int64    `json:"expires,omitempty"`
-	Off     bool     `json:"off,omitempty"` // wstrzymany
+	Off     bool     `json:"off,omitempty"`    // wstrzymany
+	Friend  bool     `json:"friend,omitempty"` // właścicielem jest znajomy
 }
 
 type Chunk struct {

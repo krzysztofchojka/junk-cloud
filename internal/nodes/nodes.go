@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -302,4 +303,9 @@ func short(err error) string {
 		return "zły certyfikat HTTPS"
 	}
 	return m
+}
+
+// Outside zostawia tylko adresy dostępne z internetu.
+func Outside(l []URL) []URL {
+	return slices.DeleteFunc(l, func(u URL) bool { return u.Scope != Public })
 }

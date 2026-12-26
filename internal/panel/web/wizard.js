@@ -16,6 +16,7 @@ export function makeWizard({h,api,btn,field,inp,card,st,copy,toast,state,redraw,
  function roleStep(){return[h('p',{},'Jak ten serwer będzie dostępny?'),h('div.opts',{},
    opt('rola',role,'public','Publiczny serwer','Ma publiczny adres IP albo przekierowany port 443. Aplikacje i panel łączą się z nim z internetu.',v=>role=v),
    opt('rola',role,'nat','Tylko dyski (za NAT-em)','Bez domeny i otwartych portów. Udostępnia sieci swoje dyski, a z zewnątrz korzysta się z nich przez publiczne serwery. W sieci lokalnej działa normalnie.',v=>role=v)),
+  nat()&&h('div.note.warn',{},'To nadal pełny serwer: ma klucze i całą bazę sieci. Na cudzym komputerze go nie stawiaj. Znajomemu wyślij zaproszenie do skarbca (Serwery → Zaproś znajomego z dyskiem).'),
   nat()&&(info.peers?h('div.note',{},st('ok','Połączony z siecią'),' Serwer sam łączy się na zewnątrz przez port 443, więc na routerze nic nie ustawiasz.'):h('div.note.warn',{},'Nie widzę innych serwerów. Serwer za NAT-em ma sens tylko w sieci z co najmniej jednym publicznym.')),
   foot(role&&(!nat()||info.peers>0),nat()&&'Pomiń mimo to')]}
 

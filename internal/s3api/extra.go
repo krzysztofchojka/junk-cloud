@@ -58,8 +58,8 @@ func (s *Server) login(r *http.Request) (*store.S3Key, *sigInfo, error) {
 		}
 		id = sig.keyID
 	}
-	k := &store.S3Key{}
-	if err := s.E.S.Get(store.KS3Key, id, k); err != nil {
+	k, err := Key(s.E, id)
+	if err != nil {
 		return nil, nil, errKey
 	}
 	var secret string
@@ -207,6 +207,9 @@ func (s *Server) endpoints(w http.ResponseWriter, r *http.Request, k *store.S3Ke
 				continue
 			}
 			l = slices.DeleteFunc(l, func(u nodes.URL) bool { return u.Scope == nodes.Local && !(same && e.This) })
+			if k.Friend { // adresy z sieci właściciela nie są dla niego
+				l = nodes.Outside(l)
+			}
 			if len(l) > 0 {
 				e.URLs[svc] = l
 			}

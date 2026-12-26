@@ -19,6 +19,7 @@ Poradnik prowadzi od pustej kartki do sieci kilku serwerów w różnych miejscac
 | **Dysk** | miejsce na dane: folder na serwerze albo konto u dostawcy |
 | **Bucket** | przestrzeń na pliki z regułą, na których dyskach leżą i w ilu kopiach |
 | **Klucz** | login i hasło aplikacji do wybranych bucketów |
+| **Skarbiec** | dysk znajomego: przechowuje zaszyfrowane kawałki i nic nie wie o sieci |
 | **Domena sieci** | wspólny adres panelu, np. `cloud.example.com`. Serwery są w jej poddomenach |
 
 Pliki idą prosto między aplikacją a serwerem. Cloudflare podaje tylko stronę panelu i listę serwerów.
@@ -75,6 +76,8 @@ Konta, buckety, klucze, dyski w chmurze i token DNS pobiorą się same. Potem:
 - **serwer publiczny:** wybierasz nową poddomenę, np. `node2`,
 - **serwer za NAT-em:** wybierasz **Tylko dyski** i dodajesz foldery. Na routerze nic nie zmieniasz.
 
+Każdy serwer, także „tylko dyski”, dostaje klucze i całą bazę sieci. Na cudzym komputerze postaw [skarbiec](znajomi.md), a nie serwer.
+
 VPN nie jest potrzebny. Jeśli go masz, zaznacz jego adres w kreatorze, a serwery będą najpierw próbować tej drogi.
 
 ## Krok 4. Wspólny panel na Cloudflare (opcjonalnie)
@@ -123,6 +126,7 @@ Domena sieci (`cloud.example.com`) nie jest endpointem plików. Aplikacja może 
 | Zaktualizować | `get.sh` z `sh -s update`, serwery po kolei, potem krok 4 |
 | Wymienić dysk | [README: Awarie](../README.md#awarie) |
 | Odłączyć serwer | Serwery → Odłącz |
+| Przyjąć dysk znajomego albo dać mu miejsce | [Znajomi](znajomi.md) |
 | Odtworzyć wszystko od zera | zestaw ratunkowy i `junk-cloud recover` |
 
 ## Gdy coś nie działa

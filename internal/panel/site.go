@@ -7,7 +7,7 @@ import "path"
 func Site(seed []byte, host string, docs map[string][]byte) map[string][]byte {
 	files, _ := pages(seed)
 	files["docs/index.html"] = files["docs.html"]
-	for _, n := range []string{"docs.html", "setup.html", "setup.js"} { // kreator instalacji działa tylko na serwerze
+	for _, n := range []string{"docs.html", "setup.html", "setup.js", "guest.html", "guest.js"} { // kreator instalacji działa tylko na serwerze
 		delete(files, n)
 	}
 	for n, b := range docs {

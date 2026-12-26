@@ -83,6 +83,13 @@ func TestSlowDiskIsSwitched(t *testing.T) {
 	}
 	r.until("start", healthy)
 	read := func() time.Duration {
+		// Poprzednie pobranie musi się skończyć, inaczej dopiero po dropCache
+		// dołoży kawałek do cache i ten odczyt nie ruszy żadnego dysku.
+		for busy := true; busy; time.Sleep(time.Millisecond) {
+			r.e.flMu.Lock()
+			busy = len(r.e.fetches) > 0
+			r.e.flMu.Unlock()
+		}
 		r.dropCache()
 		_, v, err := r.e.Head(context.Background(), b, "x")
 		if err != nil {

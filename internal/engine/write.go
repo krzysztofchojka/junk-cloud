@@ -72,6 +72,10 @@ func (e *Engine) Write(ctx context.Context, b *Bucket, file string, dek []byte, 
 		}
 		w.Size += c.Size
 		w.Chunks = append(w.Chunks, c)
+		if err := e.draft(b, c); err != nil {
+			e.Discard(w.Chunks)
+			return nil, err
+		}
 		w.acks = append(w.acks, e.replicate(b, file, c))
 	}
 	w.MD5 = sum.Sum(nil)
@@ -239,7 +243,7 @@ func blobName(chunk string) string { return "data/" + chunk[:2] + "/" + chunk }
 func (e *Engine) quickSlot(b *Bucket, skip int, c store.Chunk) bool {
 	for i, s := range b.Mirror {
 		if i != skip {
-			if w := e.writable(c.ID, s, c.Sealed); len(w) > 0 && !w[0].packs(c.Sealed) {
+			if w := e.writable(b, c.ID, s, c.Sealed); len(w) > 0 && !w[0].packs(c.Sealed) {
 				return true
 			}
 		}
@@ -263,9 +267,14 @@ func (e *Engine) uploadSlot(bucket, file, chunk string, size int64, slot []strin
 			err = provider.ErrFull // jest dysk, tylko bez miejsca
 		}
 	}
-	for _, p := range e.writable(file, slot, size) {
+	b, err2 := e.Bucket(bucket)
+	if err2 != nil {
+		b = &Bucket{}
+	}
+	for _, p := range e.writable(b, file, slot, size) {
 		if p.packs(size) {
 			if err = e.packPut(p, bucket, chunk, size, urgent); err == nil || e.ctx.Err() != nil {
+				e.drafted(chunk, p.ID)
 				e.homes.set(file, slot, p.ID)
 				return err
 			}
@@ -274,6 +283,7 @@ func (e *Engine) uploadSlot(bucket, file, chunk string, size int64, slot []strin
 		var rid string
 		rid, err = p.Put(e.ctx, blobName(chunk), size, func() (io.ReadCloser, error) { return e.sealedReader(e.ctx, chunk, size) })
 		if err == nil {
+			e.drafted(chunk, p.ID)
 			e.mu.Lock()
 			p.used += size
 			e.mu.Unlock()
@@ -402,7 +412,11 @@ func (e *Engine) PutObject(ctx context.Context, b *Bucket, key, ctype string, me
 func (e *Engine) Commit(v *store.Version, pre func(*sql.Tx) error) (string, error) {
 	vid := crypt.ID()
 	v.MTime = e.S.Now()
-	return vid, e.S.PutTx(pre, store.Write{Kind: store.KVersion, Key: vid, Doc: v})
+	err := e.S.PutTx(pre, store.Write{Kind: store.KVersion, Key: vid, Doc: v})
+	if err == nil {
+		e.undraft(v.Chunks)
+	}
+	return vid, err
 }
 
 func (e *Engine) DeleteObject(bucket, key string) error {

@@ -59,7 +59,9 @@ const usage = `junk-cloud ` + "%s" + `
 // secrets to plik secret.json: klucz node'a i klucz klastra.
 type secrets struct {
 	Seed []byte `json:"node_seed"`
-	Key  []byte `json:"cluster_key"`
+	Key  []byte `json:"cluster_key,omitempty"`
+	// Guest: ten komputer to skarbiec znajomego, a nie serwer sieci.
+	Guest bool `json:"guest,omitempty"`
 }
 
 func main() {
@@ -258,9 +260,12 @@ func passwd(cfg, user string) error {
 		return err
 	}
 	defer unlock()
-	_, id, err := loadSecrets(c)
+	sec, id, err := loadSecrets(c)
 	if err != nil {
 		return err
+	}
+	if sec.Guest {
+		return guestPasswd(c, id)
 	}
 	s, err := store.Open(dbPath(c.Node.DataDir), id.ID)
 	if err != nil {
@@ -321,6 +326,9 @@ func run(path string) error {
 	sec, id, err := loadSecrets(c)
 	if err != nil {
 		return err
+	}
+	if sec.Guest {
+		return runGuest(c, id)
 	}
 	s, err := store.Open(dbPath(c.Node.DataDir), id.ID)
 	if err != nil {

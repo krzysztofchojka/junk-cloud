@@ -170,6 +170,26 @@ func Load(path string) (*Config, error) {
 	return c, nil
 }
 
+const guestTemplate = `# Skarbiec junk-cloud: ten komputer tylko przechowuje zaszyfrowane kawałki.
+# Limity ustawisz w panelu. Zmiany w tym pliku działają po restarcie usługi.
+
+[node]
+name = %q
+data_dir = %q
+
+[panel]                 # panel skarbca; kilka adresów rozdziel przecinkiem
+listen = %q
+`
+
+// WriteGuest zapisuje ustawienia skarbca.
+func WriteGuest(path, name, data string, ips ...string) error {
+	l := "127.0.0.1:7772"
+	for _, ip := range ips {
+		l += ", " + net.JoinHostPort(ip, "7772")
+	}
+	return create(path, fmt.Sprintf(guestTemplate, name, data, l))
+}
+
 // Write zapisuje nowy plik ustawień. ips to prywatne adresy tego serwera, na
 // których mają słuchać usługi; pierwszy z nich służy też sieci node'ów.
 func Write(path, name, data, site string, ips ...string) error {
@@ -186,7 +206,10 @@ func Write(path, name, data, site string, ips ...string) error {
 		t = strings.Replace(t, `listen = ""  `, "listen = "+a+"  ", 1)
 		t = strings.Replace(t, "advertise = []  ", "advertise = ["+a+"]  ", 1)
 	}
+	return create(path, t)
+}
 
+func create(path, t string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}

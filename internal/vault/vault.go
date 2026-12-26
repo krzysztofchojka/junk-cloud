@@ -1,0 +1,496 @@
+// Package vault to strona gościa: komputer znajomego przechowuje cudze,
+// zaszyfrowane kawałki i nic o nich nie wie. Nie ma tu bazy junk-cloud, kluczy
+// ani nazw plików.
+package vault
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/time/rate"
+
+	"junkcloud/internal/cluster"
+	"junkcloud/internal/provider"
+	"junkcloud/internal/store"
+)
+
+// Settings leżą w guest.json obok klucza tego komputera.
+type Settings struct {
+	Name     string         `json:"name"`     // nazwa nadana przez właściciela sieci
+	Provider string         `json:"provider"` // ID dysku w sieci
+	Path     string         `json:"path"`
+	Quota    int64          `json:"quota"` // bajty
+	RateBps  int64          `json:"rate_bps,omitempty"`
+	Paused   bool           `json:"paused,omitempty"`
+	Leaving  bool           `json:"leaving,omitempty"`
+	Peers    []cluster.Peer `json:"peers"`
+	User     store.User     `json:"user"` // hasło lokalnego panelu
+}
+
+// Day to ruch jednego dnia: In = przyjęte, Out = oddane.
+type Day struct {
+	In  int64 `json:"in"`
+	Out int64 `json:"out"`
+}
+
+type stats struct {
+	Since  int64          `json:"since"`
+	In     int64          `json:"in"`
+	Out    int64          `json:"out"`
+	Writes int64          `json:"writes"`
+	Reads  int64          `json:"reads"`
+	Days   map[string]Day `json:"days"`
+}
+
+type Vault struct {
+	Version string
+	dir     string // folder z guest.json i stats.json
+
+	mu      sync.Mutex
+	set     Settings
+	st      stats
+	disk    provider.Driver
+	used    int64
+	files   int64
+	counted bool
+	lastErr string
+	last    time.Time // ostatnia operacja
+	speed   [2]meter
+	bps     *rate.Limiter
+	started time.Time
+	guest   *cluster.Guest
+	dirty   bool
+}
+
+// Root to podfolder w wybranym folderze. Osobny dla każdego dysku sieci, żeby
+// nowe zaproszenie nie pomieszało się ze starymi danymi.
+func Root(prov string) string { return "junk-cloud-skarbiec/" + prov }
+
+const (
+	MinQuota = 1 << 30
+	maxBlob  = 1 << 30 // kawałek ma najwyżej 256 MiB
+)
+
+func save(p string, v any) error {
+	b, err := json.MarshalIndent(v, "", " ")
+	if err != nil {
+		return err
+	}
+	return provider.WriteFile(p, strings.NewReader(string(b)), int64(len(b)))
+}
+
+// Create zakłada folder i ustawienia. Komunikat o prawach mówi, co zrobić.
+func Create(dir string, s Settings) error {
+	if err := prepare(s); err != nil {
+		return err
+	}
+	return save(filepath.Join(dir, "guest.json"), s)
+}
+
+func prepare(s Settings) error {
+	if !filepath.IsAbs(s.Path) {
+		return errors.New("podaj pełną ścieżkę folderu, np. /mnt/dysk")
+	}
+	if s.Quota < MinQuota {
+		return errors.New("limit miejsca: co najmniej 1 GB")
+	}
+	err := provider.InitLocal(s.Provider, s.Path, Root(s.Provider))
+	if errors.Is(err, fs.ErrPermission) {
+		return errors.New("program nie może pisać w " + s.Path + ". Na Linuksie wykonaj: sudo chown junkcloud: " + s.Path)
+	}
+	return err
+}
+
+// CheckPath sprawdza folder przed zużyciem jednorazowego zaproszenia.
+func CheckPath(path string, quota int64) error {
+	if !filepath.IsAbs(path) {
+		return errors.New("podaj pełną ścieżkę folderu, np. /mnt/dysk")
+	}
+	if quota < MinQuota {
+		return errors.New("limit miejsca: co najmniej 1 GB")
+	}
+	f, err := os.CreateTemp(path, ".junk-cloud-test-*")
+	if errors.Is(err, fs.ErrNotExist) {
+		return errors.New("folder " + path + " nie istnieje")
+	}
+	if err != nil {
+		return errors.New("program nie może pisać w " + path + ". Na Linuksie wykonaj: sudo chown junkcloud: " + path)
+	}
+	f.Close()
+	return os.Remove(f.Name())
+}
+
+func Open(dir string, id *cluster.Identity, version string) (*Vault, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "guest.json"))
+	if err != nil {
+		return nil, err
+	}
+	v := &Vault{Version: version, dir: dir, started: time.Now()}
+	if err := json.Unmarshal(b, &v.set); err != nil {
+		return nil, err
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "stats.json")); err == nil {
+		json.Unmarshal(b, &v.st)
+	}
+	if v.st.Days == nil {
+		v.st.Days = map[string]Day{}
+	}
+	if v.st.Since == 0 {
+		v.st.Since = time.Now().UnixMilli()
+	}
+	if v.disk, err = provider.Local(v.set.Provider, v.set.Path, Root(v.set.Provider)); err != nil {
+		return nil, err
+	}
+	v.limit()
+	v.guest = &cluster.Guest{ID: id, Disk: v,
+		Peers: func() []cluster.Peer { return v.settings().Peers },
+		Hello: func() cluster.GuestHello { return cluster.GuestHello{Version: version, Leaving: v.settings().Leaving} },
+		OnNet: v.onNet}
+	return v, nil
+}
+
+func (v *Vault) settings() Settings { v.mu.Lock(); defer v.mu.Unlock(); return v.set }
+
+// change zapisuje nowe ustawienia; błąd zapisu zostawia stare.
+func (v *Vault) change(f func(*Settings)) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	n := v.set
+	f(&n)
+	if err := save(filepath.Join(v.dir, "guest.json"), n); err != nil {
+		return err
+	}
+	v.set = n
+	v.limit()
+	return nil
+}
+
+func (v *Vault) limit() {
+	switch {
+	case v.set.RateBps <= 0:
+		v.bps = nil
+	case v.bps == nil || int64(v.bps.Limit()) != v.set.RateBps:
+		v.bps = rate.NewLimiter(rate.Limit(v.set.RateBps), 256<<10)
+	}
+}
+
+func (v *Vault) onNet(from string, n cluster.GuestNet) {
+	s := v.settings()
+	p := cluster.MergePeers(s.Peers, n)
+	if len(p) == 0 { // wszystkie odłączone: zostaw, znajomy zobaczy błąd połączenia
+		return
+	}
+	a, _ := json.Marshal(p)
+	b, _ := json.Marshal(s.Peers)
+	if string(a) != string(b) || n.Name != "" && n.Name != s.Name {
+		if err := v.change(func(s *Settings) {
+			s.Peers = p
+			if n.Name != "" {
+				s.Name = n.Name
+			}
+		}); err != nil {
+			log.Printf("zapis ustawień: %v", err)
+		}
+	}
+}
+
+// Rejoin przyjmuje nowe zaproszenie, gdy sieć zmieniła serwery albo ten
+// komputer był odłączony. Zwykle dysk i dane zostają te same.
+func (v *Vault) Rejoin(ctx context.Context, tok string) error {
+	r, err := cluster.JoinGuest(ctx, v.guest.ID, tok)
+	if err != nil {
+		return err
+	}
+	s := v.settings()
+	fresh := r.Provider != s.Provider
+	s.Provider, s.Name, s.Peers, s.Leaving = r.Provider, r.Name, r.Peers, false
+	if err := prepare(s); err != nil {
+		return err
+	}
+	if fresh {
+		d, err := provider.Local(s.Provider, s.Path, Root(s.Provider))
+		if err != nil {
+			return err
+		}
+		v.mu.Lock()
+		v.disk, v.used, v.files = d, 0, 0
+		v.mu.Unlock()
+	}
+	return v.change(func(x *Settings) {
+		x.Provider, x.Name, x.Peers, x.Leaving = s.Provider, s.Name, s.Peers, false
+	})
+}
+
+// Run liczy zajęte miejsce, a potem łączy się z siecią do końca ctx.
+func (v *Vault) Run(ctx context.Context) {
+	s := v.settings()
+	var n, b int64
+	filepath.WalkDir(filepath.Join(s.Path, Root(s.Provider)), func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && !strings.HasPrefix(d.Name(), ".") {
+			if i, err := d.Info(); err == nil {
+				n++
+				b += i.Size()
+			}
+		}
+		return ctx.Err()
+	})
+	v.mu.Lock()
+	v.files, v.used, v.counted = n, b, true
+	v.mu.Unlock()
+	done := make(chan struct{})
+	go func() { defer close(done); v.guest.Run(ctx) }()
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+			v.saveStats()
+		case <-ctx.Done():
+			<-done
+			v.saveStats()
+			return
+		}
+	}
+}
+
+func (v *Vault) saveStats() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if !v.dirty {
+		return
+	}
+	old := time.Now().AddDate(0, 0, -30).Format("2006-01-02")
+	for d := range v.st.Days {
+		if d < old {
+			delete(v.st.Days, d)
+		}
+	}
+	if err := save(filepath.Join(v.dir, "stats.json"), v.st); err != nil {
+		log.Printf("zapis statystyk: %v", err)
+		return
+	}
+	v.dirty = false
+}
+
+// ---- operacje na dysku, tylko dla serwerów sieci (przypięte klucze) ----
+
+var blobName = regexp.MustCompile(`^(data|test|meta)(/[A-Za-z0-9][A-Za-z0-9._-]{0,99}){0,3}$`)
+
+func (v *Vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	id, op, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/p/"), "/")
+	v.mu.Lock()
+	s, d, ready, bps := v.set, v.disk, v.counted, v.bps
+	v.mu.Unlock()
+	if !strings.HasPrefix(r.URL.Path, "/p/") || id != s.Provider {
+		http.NotFound(w, r)
+		return
+	}
+	if s.Paused {
+		http.Error(w, "skarbiec wstrzymany przez właściciela dysku", http.StatusServiceUnavailable)
+		return
+	}
+	if !ready {
+		http.Error(w, "skarbiec liczy pliki po starcie", http.StatusServiceUnavailable)
+		return
+	}
+	q := r.URL.Query()
+	blob := q.Get("blob")
+	if op != "ping" && !blobName.MatchString(blob) {
+		http.Error(w, "niedozwolona nazwa", 400)
+		return
+	}
+	ctx := r.Context()
+	var err error
+	switch op {
+	case "put":
+		err = v.put(ctx, d, s, blob, r, bps)
+	case "get":
+		off, e1 := strconv.ParseInt(q.Get("off"), 10, 64)
+		n, e2 := strconv.ParseInt(q.Get("n"), 10, 64)
+		if e1 != nil || e2 != nil || off < 0 || n < 0 {
+			http.Error(w, "zły zakres", 400)
+			return
+		}
+		var b io.ReadCloser
+		if b, err = d.Get(ctx, blob, "", off, n); err == nil {
+			defer b.Close()
+			v.count(func(t *stats) { t.Reads++ })
+			if _, err := io.Copy(w, &flow{v: v, ctx: ctx, r: b, dir: 1, bps: bps}); err != nil {
+				panic(http.ErrAbortHandler) // zerwij, żeby ucięcie było widoczne
+			}
+			return
+		}
+	case "delete":
+		size := v.size(s, blob)
+		if err = d.Delete(ctx, blob, ""); err == nil {
+			v.mu.Lock()
+			v.used -= size
+			v.files--
+			v.mu.Unlock()
+		}
+	case "list":
+		var l []string
+		if l, err = d.List(ctx, blob); err == nil {
+			json.NewEncoder(w).Encode(l)
+			return
+		}
+	case "ping":
+		var u provider.Usage
+		if u, err = d.Ping(ctx); err == nil {
+			v.mu.Lock()
+			// Tyle, ile naprawdę da się jeszcze zapisać: limit albo wolne miejsce.
+			free := max(0, u.Limit-u.Used-1<<30)
+			u = provider.Usage{Used: v.used, Limit: min(s.Quota, v.used+free)}
+			v.mu.Unlock()
+			v.fault(nil)
+			json.NewEncoder(w).Encode(u)
+			return
+		}
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	switch {
+	case err == nil:
+	case errors.Is(err, provider.ErrNotExist):
+		http.Error(w, err.Error(), http.StatusNotFound)
+	case errors.Is(err, provider.ErrFull):
+		http.Error(w, err.Error(), http.StatusInsufficientStorage)
+	default:
+		if ctx.Err() == nil {
+			v.fault(err)
+		}
+		http.Error(w, "błąd dysku", http.StatusBadGateway) // ścieżki zostają u znajomego
+	}
+}
+
+func (v *Vault) size(s Settings, blob string) int64 {
+	if st, err := os.Lstat(filepath.Join(s.Path, Root(s.Provider), blob)); err == nil && st.Mode().IsRegular() {
+		return st.Size()
+	}
+	return 0
+}
+
+func (v *Vault) put(ctx context.Context, d provider.Driver, s Settings, blob string, r *http.Request, bps *rate.Limiter) error {
+	n := r.ContentLength
+	if n < 0 || n > maxBlob || strings.Count(blob, "/") == 0 {
+		return errors.New("zły rozmiar albo nazwa")
+	}
+	v.mu.Lock()
+	if v.used+n > s.Quota {
+		v.mu.Unlock()
+		return provider.ErrFull
+	}
+	v.used += n // rezerwacja: równoległe zapisy nie przekroczą limitu
+	v.files++
+	v.mu.Unlock()
+	path := filepath.Join(s.Path, Root(s.Provider), blob)
+	_, had := os.Lstat(path)
+	old := v.size(s, blob)
+	_, err := d.Put(ctx, blob, n, func() (io.ReadCloser, error) {
+		return io.NopCloser(&flow{v: v, ctx: ctx, r: r.Body, dir: 0, bps: bps}), nil
+	})
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	switch {
+	case err != nil:
+		v.used -= n
+		v.files--
+	default:
+		if had == nil { // nadpisany
+			v.used -= old
+			v.files--
+		}
+		v.st.Writes++
+	}
+	return err
+}
+
+func (v *Vault) fault(err error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.lastErr = ""; err != nil {
+		v.lastErr = err.Error()
+	}
+}
+
+func (v *Vault) count(f func(*stats)) { v.mu.Lock(); f(&v.st); v.dirty = true; v.mu.Unlock() }
+
+// flow liczy i ogranicza strumień.
+type flow struct {
+	v   *Vault
+	ctx context.Context
+	r   io.Reader
+	dir int // 0 = przyjmowane, 1 = oddawane
+	bps *rate.Limiter
+}
+
+func (f *flow) Read(b []byte) (int, error) {
+	if f.bps != nil && len(b) > f.bps.Burst() {
+		b = b[:f.bps.Burst()]
+	}
+	n, err := f.r.Read(b)
+	if n > 0 {
+		f.v.moved(f.dir, int64(n))
+		if f.bps != nil {
+			if e := f.bps.WaitN(f.ctx, n); e != nil {
+				return n, e
+			}
+		}
+	}
+	return n, err
+}
+
+func (v *Vault) moved(dir int, n int64) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	now := time.Now()
+	k := now.Format("2006-01-02")
+	d := v.st.Days[k]
+	if dir == 0 {
+		v.st.In += n
+		d.In += n
+	} else {
+		v.st.Out += n
+		d.Out += n
+	}
+	v.st.Days[k] = d
+	v.speed[dir].add(now, n)
+	v.last, v.dirty = now, true
+}
+
+// meter: średnia prędkość z ostatnich 5 pełnych sekund.
+type meter struct {
+	sec [6]int64
+	n   [6]int64
+}
+
+func (m *meter) add(t time.Time, n int64) {
+	s := t.Unix()
+	i := s % 6
+	if m.sec[i] != s {
+		m.sec[i], m.n[i] = s, 0
+	}
+	m.n[i] += n
+}
+
+func (m *meter) rate(t time.Time) (o int64) {
+	for i, s := range m.sec {
+		if d := t.Unix() - s; d > 0 && d <= 5 {
+			o += m.n[i]
+		}
+	}
+	return o / 5
+}

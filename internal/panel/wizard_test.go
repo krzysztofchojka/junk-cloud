@@ -116,3 +116,24 @@ func TestWizard(t *testing.T) {
 		t.Fatal(w.Code, w.Body)
 	}
 }
+
+// Skarbiec znajomego: tylko szyfrowana i nigdy jedyna kopia.
+func TestGuestRules(t *testing.T) {
+	ps := map[string]store.Provider{"g": {Type: cluster.GuestType}, "a": {Type: "local"}, "b": {Type: "s3"}}
+	for _, x := range []struct {
+		enc bool
+		m   [][]string
+		ok  bool
+	}{
+		{true, [][]string{{"a"}, {"g"}}, true},
+		{true, [][]string{{"a", "b"}, {"g"}}, true},
+		{false, [][]string{{"a"}, {"b"}}, true},
+		{false, [][]string{{"a"}, {"g"}}, false},
+		{true, [][]string{{"g"}}, false},
+		{true, [][]string{{"a", "g"}}, false},
+	} {
+		if err := guestRules(store.Bucket{Encrypt: x.enc, Mirror: x.m}, ps, &store.User{}); (err == nil) != x.ok {
+			t.Fatal(x, err)
+		}
+	}
+}

@@ -82,7 +82,15 @@ func (e *Engine) room(p *prov) int64 {
 // writable zwraca dyski pozycji, na które można teraz pisać. Pierwszy jest
 // dysk, na którym leży już ten plik. Pozostałe losuje stała funkcja nazwy
 // pliku, proporcjonalnie do wolnego miejsca, żeby zapełniały się równo.
-func (e *Engine) writable(file string, slot []string, size int64) []*prov {
+func (e *Engine) writable(b *Bucket, file string, slot []string, size int64) []*prov {
+	var used map[string]int64
+	u := e.friend(b.Owner)
+	if u != nil {
+		var err error
+		if used, err = e.FriendUse(u); err != nil {
+			return nil
+		}
+	}
 	type cand struct {
 		p     *prov
 		room  int64
@@ -96,6 +104,9 @@ func (e *Engine) writable(file string, slot []string, size int64) []*prov {
 			continue
 		}
 		r := e.room(p)
+		if u != nil {
+			r = min(r, left(u, id, used))
+		}
 		if r < size {
 			continue
 		}
@@ -153,7 +164,7 @@ func (e *Engine) reserveHome(ctx context.Context, b *Bucket, file string) {
 	n += crypt.Overhead * (n/crypt.Frame + n/b.ChunkSize + 2)
 	for _, slot := range b.Mirror {
 		if len(slot) > 1 && e.homes.get(file, slot) == "" {
-			if w := e.writable(file, slot, n); len(w) > 0 {
+			if w := e.writable(b, file, slot, n); len(w) > 0 {
 				e.homes.set(file, slot, w[0].ID)
 			}
 		}

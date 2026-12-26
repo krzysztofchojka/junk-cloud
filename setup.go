@@ -146,7 +146,7 @@ func (z *wizard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/setup/info":
 		h, _ := os.Hostname()
 		h, _, _ = strings.Cut(h, ".")
-		reply(w, 200, map[string]any{"host": h, "ips": localIPs(), "ready": z.ready()})
+		reply(w, 200, map[string]any{"host": h, "ips": localIPs(), "ready": z.ready(), "path": filepath.Join(z.data, "skarbiec")})
 		return
 	case "/setup/net":
 		if r.Method != "POST" || r.Header.Get("X-JC") != "1" {
@@ -190,6 +190,9 @@ type founding struct {
 	Pass, Site              string // nowa sieć
 	Where, User, Auth, Code string // dołączenie
 	IPs                     []string
+	// skarbiec znajomego
+	Token, Path string
+	Quota       int64
 }
 
 func (z *wizard) found(body io.Reader) (any, error) {
@@ -210,6 +213,9 @@ func (z *wizard) found(body io.Reader) (any, error) {
 			return nil, fmt.Errorf("%q to nie jest adres z sieci prywatnej", x)
 		}
 	}
+	if in.Mode == "guest" {
+		return map[string]bool{"ok": true}, createGuest(z.cfg, z.data, in)
+	}
 	if in.Mode == "new" {
 		u := store.User{Name: "admin", Role: "admin"}
 		if err := panel.SetPassword(&u, in.Pass); err != nil {
@@ -228,6 +234,9 @@ func (z *wizard) found(body io.Reader) (any, error) {
 		})
 	}
 	in.Where = strings.TrimSpace(in.Where)
+	if cluster.IsGuestToken(in.Where) {
+		return nil, errors.New("to zaproszenie do skarbca: wybierz „Udostępnij dysk znajomemu”")
+	}
 	toks, site := []string{in.Where}, ""
 	if !strings.HasPrefix(in.Where, "jc1.") {
 		base, err := panelURL(in.Where)

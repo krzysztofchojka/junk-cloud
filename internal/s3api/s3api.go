@@ -40,6 +40,7 @@ var (
 	errNoKey    = &apiErr{404, "NoSuchKey", "Nie ma takiego obiektu"}
 	errNoUpload = &apiErr{404, "NoSuchUpload", "Nie ma takiego uploadu"}
 	errImpl     = &apiErr{501, "NotImplemented", "Tej operacji junk-cloud nie obsługuje"}
+	errRoom     = &apiErr{403, "QuotaExceeded", "Limit miejsca na udostępnionym dysku jest wyczerpany"}
 	errQuota    = &apiErr{403, "QuotaExceeded", "Limit bucketu wyczerpany"}
 	errMethod   = &apiErr{405, "MethodNotAllowed", "Buckety tworzy się w panelu"}
 )
@@ -93,6 +94,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, &a):
 	case errors.Is(err, context.Canceled):
 		return
+	case errors.Is(err, engine.ErrLimit):
+		a = errRoom
 	case errors.Is(err, store.ErrNotFound):
 		a = errNoKey
 	case errors.Is(err, engine.ErrBusy), errors.Is(err, provider.ErrOffline), errors.Is(err, context.DeadlineExceeded):
@@ -171,6 +174,37 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) error {
 // Active: klucz nie wygasł i nie jest wstrzymany.
 func Active(k *store.S3Key) bool {
 	return !k.Off && (k.Expires == 0 || time.Now().UnixMilli() < k.Expires)
+}
+
+// Key czyta klucz razem z ograniczeniami jego właściciela. Klucz znajomego
+// działa tylko w jego własnych bucketach, cokolwiek jest w nim wpisane, i traci
+// ważność razem z kontem.
+func Key(e *engine.Engine, id string) (*store.S3Key, error) {
+	k := &store.S3Key{}
+	if err := e.S.Get(store.KS3Key, id, k); err != nil {
+		return nil, err
+	}
+	var u store.User
+	if err := e.S.Get(store.KUser, k.Owner, &u); errors.Is(err, store.ErrNotFound) {
+		if k.Friend {
+			k.Off = true
+		}
+		return k, nil
+	} else if err != nil {
+		return nil, err
+	}
+	if k.Friend = k.Friend || u.Role == store.Friend; !k.Friend {
+		return k, nil
+	}
+	k.Off = k.Off || u.Disabled
+	var own []string
+	for _, b := range e.Buckets() {
+		if b.Owner == u.Name && Allowed(k, b.Name) {
+			own = append(own, b.Name)
+		}
+	}
+	k.Buckets = own
+	return k, nil
 }
 
 func Allowed(k *store.S3Key, b string) bool {
@@ -573,6 +607,11 @@ func parseRange(h string, size int64) (off, n int64, partial, ok bool) {
 // Quota sprawdza, czy zmieści się add bajtów zapisanych pod key. Zastępowany
 // plik się nie liczy, a części trwających wysyłek tak.
 func Quota(e *engine.Engine, b *engine.Bucket, key string, add int64) error {
+	if room, err := e.FriendRoom(b); err != nil {
+		return err
+	} else if room <= 0 || room < add {
+		return errRoom
+	}
 	if b.Quota <= 0 {
 		return nil
 	}

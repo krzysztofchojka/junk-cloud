@@ -12,7 +12,7 @@ import (
 func ServeAsset(w http.ResponseWriter, r *http.Request, name string) {
 	files, _ := pages(nil)
 	b, ok := files[name]
-	if !ok || path.Ext(name) == ".html" && !strings.HasPrefix(name, "setup") {
+	if !ok || path.Ext(name) == ".html" && !strings.HasPrefix(name, "setup") && name != "guest.html" {
 		http.NotFound(w, r)
 		return
 	}

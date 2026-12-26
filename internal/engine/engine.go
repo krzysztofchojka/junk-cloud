@@ -58,7 +58,10 @@ type Engine struct {
 	homes    homes
 	placeCh  chan placeReq
 	scan     chan struct{}
-	placeEnd chan struct{} // zamknięty, gdy placeLoop już nie odbiera
+	friendMu sync.Mutex // sprawdzenie limitu i wpis do drafts naraz
+	draftMu  sync.Mutex
+	drafts   map[string]*draft // kawałek → niedokończony zapis znajomego
+	placeEnd chan struct{}     // zamknięty, gdy placeLoop już nie odbiera
 	ctx      context.Context
 	wg       sync.WaitGroup
 }
@@ -77,7 +80,7 @@ type Bucket struct {
 
 func New(s *store.Store, c *Cache, key []byte) *Engine {
 	return &Engine{S: s, Cache: c, Peers: noPeers{}, key: key, provs: map[string]*prov{}, buckets: map[string]*Bucket{},
-		fetches: map[string]*fetch{}, ups: map[string]*upload{}, pk: packer{open: map[string]*pack{}}, homes: homes{m: map[string]home{}}, placeCh: make(chan placeReq, 1024), placeEnd: make(chan struct{}), scan: make(chan struct{}, 1)}
+		fetches: map[string]*fetch{}, ups: map[string]*upload{}, pk: packer{open: map[string]*pack{}}, homes: homes{m: map[string]home{}}, drafts: map[string]*draft{}, placeCh: make(chan placeReq, 1024), placeEnd: make(chan struct{}), scan: make(chan struct{}, 1)}
 }
 
 func (e *Engine) Seal(v any, aad string) []byte {
@@ -102,7 +105,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	if err := e.dropOrphanPins(); err != nil {
 		return err
 	}
-	if err := e.recoverPacks(); err != nil {
+	if err := errors.Join(e.recoverPacks(), e.loadDrafts()); err != nil {
 		return err
 	}
 	e.loop(e.placeLoop)
@@ -390,6 +393,15 @@ func (e *Engine) TestProvider(ctx context.Context, p store.Provider) error {
 		return fmt.Errorf("odczytane dane się nie zgadzają: %v", err)
 	}
 	return nil
+}
+
+// Wake sprawdza dysk od razu, bez czekania na kolejną rundę pingów.
+func (e *Engine) Wake(id string) {
+	if p := e.prov(id); p != nil && e.ctx != nil {
+		c, f := context.WithTimeout(e.ctx, 20*time.Second)
+		defer f()
+		p.Ping(c)
+	}
 }
 
 func (e *Engine) pingLoop() {

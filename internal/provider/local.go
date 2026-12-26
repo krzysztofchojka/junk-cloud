@@ -30,6 +30,9 @@ func newLocal(id, path, root, reserve string) (Driver, error) {
 	return &local{id, filepath.Join(path, filepath.Clean("/"+root)), r}, nil
 }
 
+// Local otwiera folder na dysku tego komputera.
+func Local(id, path, root string) (Driver, error) { return newLocal(id, path, root, "") }
+
 // InitLocal zakłada znacznik. Bez niego sterownik odmawia pracy, więc
 // niezamontowany dysk nie zamieni się w zapis na dysk systemowy.
 func InitLocal(id, path, root string) error {
