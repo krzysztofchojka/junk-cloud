@@ -26,8 +26,11 @@ new() {
     install -m 755 "$bin" /usr/local/bin/junk-cloud.new
     mv /usr/local/bin/junk-cloud.new /usr/local/bin/junk-cloud
   fi
-  install -m 644 junk-cloud.service /etc/systemd/system/junk-cloud.service
+  # Druga jednostka instaluje aktualizacje uruchomione z panelu, tylko podpisane.
+  install -m 644 junk-cloud.service junk-cloud-update.service junk-cloud-update.path /etc/systemd/system/
   systemctl daemon-reload
+  systemctl enable junk-cloud-update.path >/dev/null 2>&1
+  systemctl restart junk-cloud-update.path
 }
 id junkcloud >/dev/null 2>&1 || useradd --system --home-dir $data --shell /usr/sbin/nologin junkcloud
 [ "$cmd" = update ] || install -d -m 700 -o junkcloud -g junkcloud /etc/junk-cloud $data

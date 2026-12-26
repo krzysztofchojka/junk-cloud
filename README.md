@@ -37,7 +37,7 @@ W skrócie, na Ubuntu lub Debianie (x86-64 i ARM64):
 curl -fsSL https://github.com/krzysztofchojka/junk-cloud/releases/latest/download/get.sh | sudo sh
 ```
 
-Komenda wypisze adres kreatora, który otwierasz w przeglądarce. Aktualizacja: to samo z `sudo sh -s update`. Z kodu źródłowego (Go w wersji z `go.mod` i `make`): `make release`, skopiuj `dist/` na serwer i uruchom tam `sudo ./install.sh`.
+Komenda wypisze adres kreatora, który otwierasz w przeglądarce. Kolejne wersje instalujesz przyciskiem w panelu (Serwery), a ręcznie tą samą komendą z `sudo sh -s update`. Z kodu źródłowego (Go w wersji z `go.mod` i `make`): `make release`, skopiuj `dist/` na serwer i uruchom tam `sudo ./install.sh`.
 
 Kreator zakłada nową sieć albo dołącza serwer do istniejącej, a potem prowadzi przez domenę, HTTPS, porty i dyski. Działa na porcie 7770, tylko z kodem z terminala, i wyłącza się po zakończeniu albo po 3 godzinach. Gdy port blokuje zapora, użyj tunelu: `ssh -L 7770:127.0.0.1:7770 serwer`. Do kroków po zalogowaniu wrócisz w każdej chwili: Serwery → Kreator serwera.
 

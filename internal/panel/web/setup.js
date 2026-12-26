@@ -18,7 +18,7 @@ function form(){
   box.replaceChildren(...mode==='join'?[
    field('Adres panelu sieci',inp('where',{required:true,placeholder:'https://cloud.example.com'}),'Adres wspólnej strony, panelu dowolnego serwera albo jednorazowy token.'),
    field('Konto administratora',inp('user',{autocomplete:'username'})),field('Hasło',inp('auth',{type:'password',autocomplete:'current-password'}),'Konto musi mieć 2FA. Przy tokenie zostaw oba pola puste.'),code]
-  :mode==='guest'?[h('div.note',{},'Znajomy dostanie miejsce na zaszyfrowane kawałki swoich plików. Nie zobaczy reszty tego komputera, a Ty nie zobaczysz, co przechowujesz. Na routerze nic nie ustawiasz.'),
+  :mode==='guest'?[h('div.note',{},'Znajomy dostanie miejsce na zaszyfrowane kawałki swoich plików. Nie zobaczy reszty tego komputera, a Ty nie zobaczysz, co przechowujesz. Na routerze nic nie ustawiasz. Znajomy może zdalnie zaktualizować ten program, tylko do podpisanego wydania, a Ty możesz to wyłączyć w panelu.'),
    field('Zaproszenie od znajomego',inp('token',{required:true,placeholder:'jcg1.…'}),'Działa raz, przez tydzień.'),
    field('Folder na dane',inp('path',{required:true,value:info.path}),h('span',{},'Pełna ścieżka na dysku, który udostępniasz. Na Linuksie program musi mieć prawo zapisu: ',h('span.mono',{},'sudo chown junkcloud: /mnt/dysk'))),
    field('Ile miejsca oddajesz (GB)',inp('quota',{type:'number',required:true,min:1,step:'any',value:100}),'Można to zmienić w każdej chwili.'),

@@ -123,7 +123,7 @@ Domena sieci (`cloud.example.com`) nie jest endpointem plików. Aplikacja może 
 |---|---|
 | Zobaczyć, co działa | panel → Pulpit i Serwery |
 | Dostać wiadomość o awarii | panel → Dostęp → powiadomienia |
-| Zaktualizować | `get.sh` z `sh -s update`, serwery po kolei, potem krok 4 |
+| Zaktualizować | panel → Serwery → **Zaktualizuj wszystko**, potem krok 4 |
 | Wymienić dysk | [README: Awarie](../README.md#awarie) |
 | Odłączyć serwer | Serwery → Odłącz |
 | Przyjąć dysk znajomego albo dać mu miejsce | [Znajomi](znajomi.md) |

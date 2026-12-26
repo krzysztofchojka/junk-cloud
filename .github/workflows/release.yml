@@ -46,6 +46,17 @@ jobs:
           sudo ./x/install.sh init test > /dev/null
           for i in $(seq 20); do curl -fs http://127.0.0.1:7771/-/ping && exit 0; sleep 1; done
           sudo journalctl -u junk-cloud --no-pager | tail -30; exit 1
+  # Zdalna aktualizacja skarbca, próby oszukania instalatora i wycofanie wadliwego wydania.
+  update:
+    strategy:
+      matrix: {os: [ubuntu-22.04, ubuntu-24.04]}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - run: deploy/test-update.sh build "$RUNNER_TEMP/up"
+      - run: sudo deploy/test-update.sh run "$RUNNER_TEMP/up"
   # Kontener nie ma systemd, więc na Debianie sprawdzamy sam program.
   debian:
     needs: build
@@ -64,17 +75,30 @@ jobs:
           ./x/junk-cloud-linux-amd64 run -config /tmp/jc/config.toml & sleep 5; kill $!; wait $!
   release:
     if: github.ref_type == 'tag'
-    needs: [test, ubuntu, debian]
+    needs: [test, ubuntu, update, debian]
     runs-on: ubuntu-24.04
     permissions: {contents: write}
     steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
       - uses: actions/download-artifact@v4
-        with: {name: pakiety}
+        with: {name: pakiety, path: pakiety}
+      # Bez podpisu serwery nie przyjmą wydania z panelu, więc brak klucza zatrzymuje całość.
+      - name: Podpis
+        env:
+          KEY: ${{ secrets.JC_SIGN_KEY }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          [ -n "$KEY" ] || { echo "::error::Brak sekretu JC_SIGN_KEY (Settings, Secrets and variables, Actions)"; exit 1; }
+          umask 077; printf '%s\n' "$KEY" > "$RUNNER_TEMP/key.pem"
+          deploy/sign.sh pakiety "${TAG#v}" "$RUNNER_TEMP/key.pem" internal/update/release.pub
+          rm "$RUNNER_TEMP/key.pem"
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         # get.sh z tego wydania pobiera pliki z tego samego repozytorium, także w forku.
+        working-directory: pakiety
         run: |
           sed -i "s#JC_REPO:-[^}]*}#JC_REPO:-$GH_REPO}#" get.sh
-          gh release create "$TAG" --verify-tag --title "junk-cloud ${TAG#v}" --generate-notes ./*.tar.gz SHA256SUMS get.sh
+          gh release create "$TAG" --verify-tag --title "junk-cloud ${TAG#v}" --generate-notes ./*.tar.gz SHA256SUMS RELEASE.json RELEASE.sig get.sh

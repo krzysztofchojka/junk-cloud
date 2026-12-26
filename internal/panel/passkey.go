@@ -206,9 +206,10 @@ func (p *Panel) passkeyAdd(r *http.Request, u *store.User, in passkeyReply) (any
 	if q := []rune(name); len(q) > 40 {
 		name = string(q[:40])
 	}
-	u.Passkeys = append(u.Passkeys, store.Passkey{ID: crypt.ID()[:12], Name: name, RP: c.rp, Created: time.Now().UnixMilli(), Cred: b})
 	p.S.Event("warn", "logowanie", "%s dodał(a) passkey %s", u.Name, name)
-	return nil, p.S.Put(store.Write{Kind: store.KUser, Key: u.Name, Doc: u})
+	return nil, p.edit(u, func(x *store.User) {
+		x.Passkeys = append(x.Passkeys, store.Passkey{ID: crypt.ID()[:12], Name: name, RP: c.rp, Created: time.Now().UnixMilli(), Cred: b})
+	})
 }
 
 func (p *Panel) passkeyLoginStart(r *http.Request) (any, error) {
@@ -276,15 +277,18 @@ func (p *Panel) passkeyLogin(w http.ResponseWriter, r *http.Request, in passkeyR
 			return nil, errors.New("licznik klucza się cofnął")
 		}
 		if cr.Authenticator.SignCount > 0 {
-			for i, k := range u.Passkeys {
-				var old webauthn.Credential
-				if json.Unmarshal(k.Cred, &old) == nil && bytes.Equal(old.ID, cr.ID) {
-					if u.Passkeys[i].Cred, err = json.Marshal(cr); err != nil {
-						return nil, err
+			b, err := json.Marshal(cr)
+			if err != nil {
+				return nil, err
+			}
+			return u, p.edit(u, func(x *store.User) {
+				for i, k := range x.Passkeys {
+					var old webauthn.Credential
+					if json.Unmarshal(k.Cred, &old) == nil && bytes.Equal(old.ID, cr.ID) {
+						x.Passkeys[i].Cred = b
 					}
 				}
-			}
-			return u, p.S.Put(store.Write{Kind: store.KUser, Key: u.Name, Doc: u})
+			})
 		}
 		return u, nil
 	}()

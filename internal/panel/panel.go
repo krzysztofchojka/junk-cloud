@@ -33,6 +33,7 @@ import (
 	"junkcloud/internal/provider"
 	"junkcloud/internal/s3api"
 	"junkcloud/internal/store"
+	"junkcloud/internal/update"
 )
 
 //go:embed web
@@ -45,15 +46,19 @@ type Panel struct {
 	Cfg *config.Config
 	Key []byte
 
-	Front Front // nil w testach
+	Front    Front          // nil w testach
+	Up       *update.Target // ten serwer jako odbiorca nowej wersji
+	Releases *update.Store  // magazyn wydań
 
 	dnsBase  string
 	mu       sync.Mutex
+	accounts sync.Mutex // zmiany kont, patrz edit
 	guard    *guard.Guard
 	usedStep map[string]int64
 	pending  map[string][]byte
 	argon    chan struct{}
 	mux      *http.ServeMux
+	jobs     map[string]updateJob // ID komputera → trwająca albo ostatnia aktualizacja
 	passkeys map[string]ceremony
 	Files    map[string][]byte // dokumentacja i klient JS do pobrania
 	API      *s3api.Server     // API dla klientów pod /-/, także na adresie panelu
@@ -78,6 +83,21 @@ func handle[T any](p *Panel, pat, role string, f func(w http.ResponseWriter, r *
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		out, err := func() (any, error) {
+			// Treść najpierw: kto przeciąga jej wysyłanie, nie może działać na
+			// uprawnieniach sprzed zablokowania konta.
+			var in T
+			if r.Method != http.MethodGet {
+				// Nagłówek, którego obca strona nie wyśle bez zgody CORS.
+				if r.Header.Get("X-JC") != "1" {
+					return nil, httpErr{403, "Brak nagłówka panelu."}
+				}
+				if role != "" && p.who(r) == nil {
+					return nil, httpErr{401, "Zaloguj się."}
+				}
+				if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+					return nil, bad("Nieprawidłowe dane: " + err.Error())
+				}
+			}
 			var u *store.User
 			if role != "" {
 				if u = p.who(r); u == nil {
@@ -85,16 +105,6 @@ func handle[T any](p *Panel, pat, role string, f func(w http.ResponseWriter, r *
 				}
 				if levels[u.Role] < levels[role] {
 					return nil, httpErr{403, "Twoja rola na to nie pozwala."}
-				}
-			}
-			var in T
-			if r.Method != http.MethodGet {
-				// Nagłówek, którego obca strona nie wyśle bez zgody CORS.
-				if r.Header.Get("X-JC") != "1" {
-					return nil, httpErr{403, "Brak nagłówka panelu."}
-				}
-				if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
-					return nil, bad("Nieprawidłowe dane: " + err.Error())
 				}
 			}
 			return f(w, r, u, in)
@@ -141,6 +151,7 @@ func (p *Panel) Init() http.Handler {
 	p.routes()
 	p.wizardRoutes()
 	p.guestRoutes()
+	p.updateRoutes()
 	p.static()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -273,9 +284,10 @@ func (p *Panel) routes() {
 		return p.passkeyAdd(r, u, in)
 	})
 	handle(p, "POST /api/me/passkey/delete", store.Friend, func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ ID string }) (any, error) {
-		u.Passkeys = slices.DeleteFunc(u.Passkeys, func(k store.Passkey) bool { return k.ID == in.ID })
 		p.S.Event("warn", "logowanie", "%s usunął(-ęła) passkey", u.Name)
-		return nil, p.S.Put(store.Write{Kind: store.KUser, Key: u.Name, Doc: u})
+		return nil, p.edit(u, func(x *store.User) {
+			x.Passkeys = slices.DeleteFunc(x.Passkeys, func(k store.Passkey) bool { return k.ID == in.ID })
+		})
 	})
 	for n, b := range p.Files {
 		p.mux.HandleFunc("GET /docs/"+n, func(w http.ResponseWriter, r *http.Request) {
@@ -334,10 +346,11 @@ func (p *Panel) routes() {
 		if err := p.confirm2(u, in.Old); err != nil {
 			return nil, err
 		}
-		if err := SetPassword(u, in.New); err != nil {
+		var n store.User
+		if err := SetPassword(&n, in.New); err != nil {
 			return nil, err
 		}
-		if err := p.S.Put(store.Write{Kind: store.KUser, Key: u.Name, Doc: u}); err != nil {
+		if err := p.edit(u, func(x *store.User) { x.Hash, x.Salt = n.Hash, n.Salt }); err != nil {
 			return nil, err
 		}
 		if err := p.endSessions(u.Name); err != nil {
@@ -361,8 +374,7 @@ func (p *Panel) routes() {
 		if err := p.confirm(u, in.Pass); err != nil {
 			return nil, err
 		}
-		u.TOTP, u.Recovery = nil, nil
-		return nil, p.S.Put(store.Write{Kind: store.KUser, Key: u.Name, Doc: u})
+		return nil, p.edit(u, func(x *store.User) { x.TOTP, x.Recovery = nil, nil })
 	})
 	handle(p, "POST /api/provider", "operator", func(w http.ResponseWriter, r *http.Request, u *store.User, in provIn) (any, error) {
 		return p.saveProvider(r.Context(), in)
@@ -412,6 +424,9 @@ func (p *Panel) routes() {
 		if err := p.friendKey(u, &in); err != nil {
 			return nil, err
 		}
+		if len(in.Name) > 200 || len(in.Prefix) > 1024 || len(in.Buckets) > 1000 {
+			return nil, bad("Za długa nazwa, folder albo lista bucketów.")
+		}
 		if strings.TrimSpace(in.Name) == "" || len(in.Buckets) == 0 || !(in.Read || in.Write || in.Delete) {
 			return nil, bad("Podaj nazwę, co najmniej jeden bucket i jedno uprawnienie.")
 		}
@@ -459,6 +474,8 @@ func (p *Panel) routes() {
 		if in.Name == u.Name && (in.Role != "admin" || in.Disabled) {
 			return nil, bad("Nie możesz odebrać uprawnień własnemu kontu.")
 		}
+		p.accounts.Lock()
+		defer p.accounts.Unlock()
 		x := store.User{Name: in.Name}
 		if err := p.S.Get(store.KUser, in.Name, &x); err != nil && in.Pass == "" {
 			return nil, bad("Nowe konto wymaga hasła.")
@@ -501,6 +518,8 @@ func (p *Panel) routes() {
 		if in.Name == u.Name {
 			return nil, bad("Nie możesz usunąć własnego konta.")
 		}
+		p.accounts.Lock()
+		defer p.accounts.Unlock()
 		ws, err := p.friendLeaves(in.Name)
 		if err != nil {
 			return nil, err
@@ -673,7 +692,7 @@ func (p *Panel) state(u *store.User) (any, error) {
 	for _, n := range ns {
 		o := nOut{Node: n, Me: n.ID == p.S.Node, Status: st[n.ID], Addr: as[n.ID], URLs: nodes.URLs(n, as[n.ID])}
 		if o.Me {
-			o.Status.Online, o.Status.Version = true, p.C.Version
+			o.Status.Online, o.Status.Build = true, p.C.Build()
 		}
 		nodeL = append(nodeL, o)
 	}
@@ -692,6 +711,10 @@ func (p *Panel) state(u *store.User) (any, error) {
 		Passkeys []passkeyOut `json:"passkeys"`
 		Grants   []grantOut   `json:"grants,omitempty"`
 	}
+	var upd any
+	if u.Role == "admin" && p.Releases != nil {
+		upd = p.updates()
+	}
 	users := []uOut{}
 	for _, x := range us {
 		if u.Role == "admin" || x.Name == u.Name {
@@ -708,7 +731,7 @@ func (p *Panel) state(u *store.User) (any, error) {
 	ev, err := p.events(12)
 	return map[string]any{
 		"me":      uOut{u.Name, u.Role, len(u.TOTP) > 0, false, passkeyList(u), nil},
-		"summary": sum, "providers": provs, "buckets": bucks, "nodes": nodeL, "guests": p.guests(), "keys": keys, "users": users, "events": ev, "kit": kit, "alerts": al.Type, "fav": fav,
+		"summary": sum, "providers": provs, "buckets": bucks, "nodes": nodeL, "guests": p.guests(), "keys": keys, "users": users, "events": ev, "kit": kit, "alerts": al.Type, "fav": fav, "updates": upd,
 		"config": map[string]any{"cluster": p.Cfg.Cluster.Listen, "advertise": p.inviteAddrs(), "version": p.C.Version},
 	}, err
 }

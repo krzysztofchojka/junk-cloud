@@ -24,19 +24,22 @@ import (
 	"junkcloud/internal/cluster"
 	"junkcloud/internal/provider"
 	"junkcloud/internal/store"
+	"junkcloud/internal/update"
 )
 
 // Settings leżą w guest.json obok klucza tego komputera.
 type Settings struct {
-	Name     string         `json:"name"`     // nazwa nadana przez właściciela sieci
-	Provider string         `json:"provider"` // ID dysku w sieci
-	Path     string         `json:"path"`
-	Quota    int64          `json:"quota"` // bajty
-	RateBps  int64          `json:"rate_bps,omitempty"`
-	Paused   bool           `json:"paused,omitempty"`
-	Leaving  bool           `json:"leaving,omitempty"`
-	Peers    []cluster.Peer `json:"peers"`
-	User     store.User     `json:"user"` // hasło lokalnego panelu
+	Name     string `json:"name"`     // nazwa nadana przez właściciela sieci
+	Provider string `json:"provider"` // ID dysku w sieci
+	Path     string `json:"path"`
+	Quota    int64  `json:"quota"` // bajty
+	RateBps  int64  `json:"rate_bps,omitempty"`
+	Paused   bool   `json:"paused,omitempty"`
+	Leaving  bool   `json:"leaving,omitempty"`
+	// Manual: znajomy sam aktualizuje program, właściciel sieci nie może.
+	Manual bool           `json:"manual,omitempty"`
+	Peers  []cluster.Peer `json:"peers"`
+	User   store.User     `json:"user"` // hasło lokalnego panelu
 }
 
 // Day to ruch jednego dnia: In = przyjęte, Out = oddane.
@@ -72,6 +75,8 @@ type Vault struct {
 	started time.Time
 	guest   *cluster.Guest
 	dirty   bool
+	up      *update.Target
+	healthy sync.Once
 }
 
 // Root to podfolder w wybranym folderze. Osobny dla każdego dysku sieci, żeby
@@ -156,9 +161,19 @@ func Open(dir string, id *cluster.Identity, version string) (*Vault, error) {
 	v.limit()
 	v.guest = &cluster.Guest{ID: id, Disk: v,
 		Peers: func() []cluster.Peer { return v.settings().Peers },
-		Hello: func() cluster.GuestHello { return cluster.GuestHello{Version: version, Leaving: v.settings().Leaving} },
+		Hello: func() cluster.GuestHello { return cluster.GuestHello{Build: v.build(), Leaving: v.settings().Leaving} },
 		OnNet: v.onNet}
 	return v, nil
+}
+
+// Updates włącza zdalne aktualizacje. Wywołać przed Run.
+func (v *Vault) Updates(t *update.Target) {
+	t.Allow = func() bool { return !v.settings().Manual }
+	v.up = t
+}
+
+func (v *Vault) build() cluster.Build {
+	return cluster.Build{Version: v.Version, Platform: v.up.Platform(), Fault: v.up.Fault()}
 }
 
 func (v *Vault) settings() Settings { v.mu.Lock(); defer v.mu.Unlock(); return v.set }
@@ -187,6 +202,9 @@ func (v *Vault) limit() {
 }
 
 func (v *Vault) onNet(from string, n cluster.GuestNet) {
+	// Dopiero rozmowa z serwerem dowodzi, że nowa wersja działa: skarbiec bez
+	// połączenia byłby poza zasięgiem kolejnych poprawek.
+	v.healthy.Do(v.up.Healthy)
 	s := v.settings()
 	p := cluster.MergePeers(s.Peers, n)
 	if len(p) == 0 { // wszystkie odłączone: zostaw, znajomy zobaczy błąd połączenia
@@ -289,6 +307,10 @@ func (v *Vault) saveStats() {
 var blobName = regexp.MustCompile(`^(data|test|meta)(/[A-Za-z0-9][A-Za-z0-9._-]{0,99}){0,3}$`)
 
 func (v *Vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/update" && r.Method == http.MethodPost && v.up != nil {
+		v.up.ServeHTTP(w, r)
+		return
+	}
 	id, op, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/p/"), "/")
 	v.mu.Lock()
 	s, d, ready, bps := v.set, v.disk, v.counted, v.bps

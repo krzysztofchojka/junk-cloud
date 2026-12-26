@@ -410,6 +410,16 @@ func (e *Engine) PutObject(ctx context.Context, b *Bucket, key, ctype string, me
 
 // Commit publikuje wersję; dopiero teraz obiekt staje się widoczny.
 func (e *Engine) Commit(v *store.Version, pre func(*sql.Tx) error) (string, error) {
+	// Kopie i zmiany nazw nie przesyłają danych, ale też dopisują wersje.
+	if b, err := e.Bucket(v.Bucket); err == nil && !v.Tomb {
+		if u := e.friend(b.Owner); u != nil {
+			if full, err := e.friendFull(u); err != nil {
+				return "", err
+			} else if full {
+				return "", ErrLimit
+			}
+		}
+	}
 	vid := crypt.ID()
 	v.MTime = e.S.Now()
 	err := e.S.PutTx(pre, store.Write{Kind: store.KVersion, Key: vid, Doc: v})

@@ -35,6 +35,7 @@ import (
 	"junkcloud/internal/provider"
 	"junkcloud/internal/s3api"
 	"junkcloud/internal/store"
+	"junkcloud/internal/update"
 )
 
 var version = "0.1.0-dev"
@@ -53,6 +54,7 @@ const usage = `junk-cloud ` + "%s" + `
   junk-cloud passwd  -config PLIK -user KONTO                nowe hasło, bez 2FA i passkeyów (usługa musi stać)
   junk-cloud site    -from ADRES -out FOLDER                 zapisz stronę panelu dla Cloudflare
                                                              (ADRES: S3 dowolnego serwera)
+  junk-cloud apply-update                                    zainstaluj paczkę z panelu (robi to systemd)
   junk-cloud version
 `
 
@@ -106,15 +108,31 @@ func main() {
 		err = passwd(*cfg, *user)
 	case "site":
 		err = site(*from, *out)
+	case "apply-update":
+		err = update.Apply(version)
 	case "version":
 		fmt.Println(version)
 	default:
 		fmt.Printf(usage, version)
 		os.Exit(2)
 	}
+	var again restarting
+	if errors.As(err, &again) {
+		again.exec()
+	}
 	if err != nil {
 		log.Fatal("błąd: ", err)
 	}
+}
+
+// restarting: program podmienił sam siebie (macOS, bez systemd) i ma ruszyć od
+// nowa w tym samym procesie.
+type restarting string
+
+func (r restarting) Error() string { return "ponowny start po aktualizacji" }
+func (r restarting) exec() {
+	log.Print(r.Error())
+	log.Fatal("błąd: ", syscall.Exec(string(r), append([]string{string(r)}, os.Args[1:]...), os.Environ()))
 }
 
 func ask(prompt string) (string, error) {
@@ -340,7 +358,9 @@ func run(path string) error {
 		return err
 	}
 	e := engine.New(s, cache, sec.Key)
-	cl := &cluster.Cluster{ID: id, S: s, E: e, Name: c.Node.Name, Key: sec.Key, Version: version, Static: c.Cluster.Peers}
+	swapped := make(chan struct{})
+	up := update.NewTarget(c.Node.DataDir, version, func() { close(swapped) })
+	cl := &cluster.Cluster{ID: id, S: s, E: e, Name: c.Node.Name, Key: sec.Key, Version: version, Up: up, Static: c.Cluster.Peers}
 	if cl.Static == nil {
 		cl.Static = map[string]string{}
 	}
@@ -432,7 +452,7 @@ func run(path string) error {
 	}
 	api := &s3api.Server{E: e, Tunnel: cl.ServeTunnel}
 	fr := &front{s: s, h: api, dir: c.Node.DataDir, fixed: c.Node.Proxies}
-	p := &panel.Panel{S: s, E: e, C: cl, Cfg: c, Key: sec.Key, API: api, Front: fr,
+	p := &panel.Panel{S: s, E: e, C: cl, Cfg: c, Key: sec.Key, API: api, Front: fr, Up: up, Releases: &update.Store{Dir: filepath.Join(c.Node.DataDir, "updates", "wydania")},
 		Files: map[string][]byte{"api.md": apiDoc, "junkcloud.js": jsClient}}
 	ph := p.Init()
 	if c.Panel.Site != "" {
@@ -495,9 +515,14 @@ func run(path string) error {
 	go alert.Loop(ctx, e)
 	go periodic(ctx, e, api)
 	s.Event("info", "node", "start, wersja %s", version)
+	up.Healthy()
 	select {
 	case <-ctx.Done():
 		log.Print("zamykanie…")
+	case <-swapped:
+		time.Sleep(time.Second) // odpowiedź dla panelu
+		err = restarting(up.Exe())
+		stop()
 	case err = <-errc:
 		stop()
 	}
@@ -519,6 +544,9 @@ func run(path string) error {
 		log.Print("zamykanie trwa za długo, kończę; trwają:")
 		b := make([]byte, 1<<20)
 		os.Stderr.Write(b[:runtime.Stack(b, true)])
+		if r, ok := err.(restarting); ok {
+			r.exec()
+		}
 		os.Exit(0)
 	}
 	return err

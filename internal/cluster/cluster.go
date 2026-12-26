@@ -30,6 +30,7 @@ type Cluster struct {
 	Name    string
 	Key     []byte // klucz klastra, wydawany przy dołączaniu
 	Version string
+	Up      Updater // nil w testach
 	// Static: dodatkowe adresy "host:port" znanych node'ów, np. przez VPN,
 	// według ID albo nazwy. Mają pierwszeństwo przed adresem ogłoszonym.
 	Static map[string]string
@@ -40,20 +41,36 @@ type Cluster struct {
 	peers map[string]*peer
 	// guests: skarbce znajomych, osobno od serwerów; ostatnie połączenie jest najświeższe
 	guests map[string][]*guestConn
+	flips  map[string]time.Time // ostatnia zmiana zamiaru odejścia
 
 	changed time.Time // ostatnia zmiana listy sąsiadów
 	pullMu  sync.Mutex
 	lastRef time.Time
 }
 
+// Updater przyjmuje podpisane paczki z nową wersją programu.
+type Updater interface {
+	http.Handler
+	Platform() string // np. "linux-arm64"; "" = tylko ręcznie
+	Fault() string    // dlaczego ostatnia próba się nie udała
+}
+
+// Build mówi, co działa na danym komputerze i czy da się to podnieść zdalnie.
+type Build struct {
+	Version  string `json:"version,omitempty"`
+	Platform string `json:"platform,omitempty"`
+	Fault    string `json:"fault,omitempty"`
+}
+
 type hello struct {
-	ID      string           `json:"id"`
-	Name    string           `json:"name"`
-	Version string           `json:"version"`
-	Time    int64            `json:"time"`
-	Peers   []string         `json:"peers"`
-	Guests  []string         `json:"guests,omitempty"` // skarbce połączone z tym node'em
-	Vec     map[string]int64 `json:"vec"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Build
+	Seen   map[string]Build `json:"seen,omitempty"` // bezpośrednio połączeni, dla tych, którzy ich nie widzą
+	Time   int64            `json:"time"`
+	Peers  []string         `json:"peers"`
+	Guests []string         `json:"guests,omitempty"` // skarbce połączone z tym node'em
+	Vec    map[string]int64 `json:"vec"`
 }
 
 // sess to jedno połączenie; "ctl" niesie metadane, "data" treść plików.
@@ -445,7 +462,7 @@ func (c *Cluster) call(ctx context.Context, id, kind, method, path string, body 
 
 func (c *Cluster) me() hello {
 	v, _ := c.S.Vector()
-	return hello{ID: c.ID.ID, Name: c.Name, Version: c.Version, Time: time.Now().UnixMilli(), Peers: c.direct(), Guests: c.guestIDs(), Vec: v}
+	return hello{ID: c.ID.ID, Name: c.Name, Build: c.Build(), Seen: c.seen(), Time: time.Now().UnixMilli(), Peers: c.direct(), Guests: c.guestIDs(), Vec: v}
 }
 
 // peerLoop: powitanie co 10 s, wyrównywanie baz i wypychanie zmian na żywo.
@@ -667,14 +684,14 @@ type cancelBody struct {
 func (b *cancelBody) Close() error { err := b.ReadCloser.Close(); b.cancel(); return err }
 
 type PeerStatus struct {
-	ID      string `json:"id"`
-	Online  bool   `json:"online"`
-	Via     string `json:"via,omitempty"`
-	RTT     int64  `json:"rtt_ms"`
-	Addr    string `json:"addr,omitempty"`
-	Version string `json:"version,omitempty"`
-	Since   int64  `json:"since,omitempty"`
-	Behind  int64  `json:"behind"` // ilu wpisów jeszcze nie ma od nas
+	ID     string `json:"id"`
+	Online bool   `json:"online"`
+	Via    string `json:"via,omitempty"`
+	RTT    int64  `json:"rtt_ms"`
+	Addr   string `json:"addr,omitempty"`
+	Build
+	Since  int64 `json:"since,omitempty"`
+	Behind int64 `json:"behind"` // ilu wpisów jeszcze nie ma od nas
 }
 
 func (c *Cluster) Status() map[string]PeerStatus {
@@ -683,7 +700,7 @@ func (c *Cluster) Status() map[string]PeerStatus {
 	o := map[string]PeerStatus{}
 	c.mu.Lock()
 	for id, p := range c.peers {
-		s := PeerStatus{ID: id, Online: true, RTT: p.rtt.Milliseconds(), Addr: p.addr, Version: p.hello.Version, Since: p.since.UnixMilli()}
+		s := PeerStatus{ID: id, Online: true, RTT: p.rtt.Milliseconds(), Addr: p.addr, Build: p.hello.Build, Since: p.since.UnixMilli()}
 		for n, q := range v {
 			if d := q - p.hello.Vec[n]; d > 0 && p.hello.Vec != nil {
 				s.Behind += d
@@ -694,8 +711,49 @@ func (c *Cluster) Status() map[string]PeerStatus {
 	c.mu.Unlock()
 	for _, id := range on {
 		if _, ok := o[id]; !ok {
-			o[id] = PeerStatus{ID: id, Online: true, Via: c.via(id)}
+			via := c.via(id)
+			c.mu.Lock()
+			s := PeerStatus{ID: id, Online: true, Via: via}
+			if p := c.peers[via]; p != nil {
+				s.Build = p.hello.Seen[id]
+			}
+			c.mu.Unlock()
+			o[id] = s
 		}
 	}
 	return o
+}
+
+// Build opisuje ten komputer.
+func (c *Cluster) Build() Build {
+	b := Build{Version: c.Version}
+	if c.Up != nil {
+		b.Platform, b.Fault = c.Up.Platform(), c.Up.Fault()
+	}
+	return b
+}
+
+func (c *Cluster) seen() map[string]Build {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	o := map[string]Build{}
+	for id, p := range c.peers {
+		o[id] = p.hello.Build
+	}
+	for id, l := range c.guests {
+		if n := len(l); n > 0 {
+			o[id] = l[n-1].hello.Build
+		}
+	}
+	return o
+}
+
+// SendUpdate przekazuje paczkę do serwera albo skarbca, w razie potrzeby przez
+// pośrednika. Odbiorca sam sprawdza podpis.
+func (c *Cluster) SendUpdate(ctx context.Context, id string, bundle []byte) error {
+	rs, err := c.call(ctx, id, "data", "POST", "/update", bytes.NewReader(bundle), int64(len(bundle)))
+	if err != nil {
+		return err
+	}
+	return rs.Body.Close()
 }

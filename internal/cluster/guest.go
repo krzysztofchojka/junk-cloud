@@ -60,8 +60,8 @@ type GuestReply struct {
 
 // GuestHello wysyła gość, a serwer odpowiada GuestNet.
 type GuestHello struct {
-	Version string `json:"version"`
-	Leaving bool   `json:"leaving"`
+	Build
+	Leaving bool `json:"leaving"`
 }
 
 type GuestNet struct {
@@ -205,8 +205,16 @@ func (c *Cluster) acceptGuest(t *tls.Conn, fp, addr string) error {
 	if c.guests == nil {
 		c.guests = map[string][]*guestConn{}
 	}
-	c.guests[g.ID] = append(c.guests[g.ID], x)
+	l := append(c.guests[g.ID], x)
+	var extra []*guestConn // uczciwy skarbiec ma jedno połączenie, po zerwaniu chwilowo dwa
+	if n := len(l) - 3; n > 0 {
+		extra, l = slices.Clone(l[:n]), slices.Clone(l[n:])
+	}
+	c.guests[g.ID] = l
 	c.mu.Unlock()
+	for _, o := range extra {
+		o.y.Close()
+	}
 	go c.announce("")
 	c.spawn(func() {
 		serveMux(c.ctx, y, c.guestHandler(g.ID, x))
@@ -229,7 +237,7 @@ func (c *Cluster) guestHandler(id string, x *guestConn) http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("POST /hello", func(w http.ResponseWriter, r *http.Request) {
 		var q GuestHello
-		if json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&q) != nil || len(q.Version) > 40 {
+		if json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&q) != nil || len(q.Version)+len(q.Platform) > 80 {
 			http.Error(w, "złe dane", 400)
 			return
 		}
@@ -245,7 +253,7 @@ func (c *Cluster) guestHandler(id string, x *guestConn) http.Handler {
 		if first {
 			go c.E.Wake(g.Provider)
 		}
-		if q.Leaving != g.Leaving {
+		if q.Leaving != g.Leaving && c.calm(id) {
 			c.guestLeaving(g, q.Leaving)
 		}
 		n := c.guestNet()
@@ -253,6 +261,21 @@ func (c *Cluster) guestHandler(id string, x *guestConn) http.Handler {
 		json.NewEncoder(w).Encode(n)
 	})
 	return m
+}
+
+// calm: ciągłe przełączanie zamiaru odejścia nie zaleje bazy i dziennika.
+// Pominięta zmiana wejdzie przy następnym powitaniu.
+func (c *Cluster) calm(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.flips == nil {
+		c.flips = map[string]time.Time{}
+	}
+	if time.Since(c.flips[id]) < 8*time.Second {
+		return false
+	}
+	c.flips[id] = time.Now()
+	return true
 }
 
 // guestLeaving: znajomy zapowiada odejście, więc nic nowego tam nie trafia,
@@ -317,12 +340,12 @@ func (c *Cluster) GuestStatus() map[string]PeerStatus {
 	defer c.mu.Unlock()
 	for _, p := range c.peers {
 		for _, id := range p.hello.Guests {
-			o[id] = PeerStatus{ID: id, Online: true, Via: p.id}
+			o[id] = PeerStatus{ID: id, Online: true, Via: p.id, Build: p.hello.Seen[id]}
 		}
 	}
 	for id, l := range c.guests {
 		x := l[len(l)-1]
-		o[id] = PeerStatus{ID: id, Online: true, Addr: x.addr, Version: x.hello.Version, Since: x.since.UnixMilli()}
+		o[id] = PeerStatus{ID: id, Online: true, Addr: x.addr, Build: x.hello.Build, Since: x.since.UnixMilli()}
 	}
 	return o
 }
@@ -337,7 +360,7 @@ func newSess(kind string, y *yamux.Session) *sess {
 }
 
 func serveMux(ctx context.Context, y *yamux.Session, h http.Handler) {
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second, MaxHeaderBytes: 64 << 10, ErrorLog: log.New(io.Discard, "", 0)}
 	go func() {
 		select {
 		case <-ctx.Done():

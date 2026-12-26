@@ -60,8 +60,9 @@ type Engine struct {
 	scan     chan struct{}
 	friendMu sync.Mutex // sprawdzenie limitu i wpis do drafts naraz
 	draftMu  sync.Mutex
-	drafts   map[string]*draft // kawałek → niedokończony zapis znajomego
-	placeEnd chan struct{}     // zamknięty, gdy placeLoop już nie odbiera
+	rows     map[string]friendRows // pod draftMu
+	drafts   map[string]*draft     // kawałek → niedokończony zapis znajomego
+	placeEnd chan struct{}         // zamknięty, gdy placeLoop już nie odbiera
 	ctx      context.Context
 	wg       sync.WaitGroup
 }

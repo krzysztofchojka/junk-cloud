@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"junkcloud/internal/provider"
 	"junkcloud/internal/s3api"
 	"junkcloud/internal/store"
+	"junkcloud/internal/update"
 )
 
 type friendRig struct {
@@ -42,7 +44,9 @@ func newFriendRig(t *testing.T) *friendRig {
 	s.OnChange = e.Changed
 	ctx, stop := context.WithCancel(context.Background())
 	p := &Panel{S: s, E: e, Key: key, Cfg: &config.Config{}, C: &cluster.Cluster{ID: id, S: s, E: e, Key: key}}
-	r := &friendRig{t, p, p.Init(), map[string]string{}}
+	r := &friendRig{t, p, nil, map[string]string{}}
+	p.Releases = &update.Store{Dir: t.TempDir()}
+	r.h = p.Init()
 	s.Put(store.Write{Kind: store.KNode, Key: id.ID, Doc: store.Node{ID: id.ID, Name: "dom", Cert: id.FP, Advertise: "10.0.0.9:7773", Svc: store.Services{S3: "10.0.0.9:7771"}}},
 		store.Write{Kind: store.KAddr, Key: id.ID, Doc: store.Addr{S3: "https://a.example.com"}},
 		store.Write{Kind: "meta", Key: "kit", Doc: kitInfo{1, 1}})
@@ -149,7 +153,7 @@ func TestFriendSeesOnlyOwn(t *testing.T) {
 		{"/api/kit", map[string]string{"Pass": "dlugie-haslo-1", "KitPass": "dlugie-haslo-12"}},
 		{"/api/invite", map[string]string{}}, {"/api/guest/invite", map[string]string{"Name": "x"}}, {"/api/guest/revoke", map[string]string{"ID": "x"}},
 		{"/api/node/revoke", map[string]string{"ID": "x"}}, {"/api/node/addr", map[string]string{}}, {"/api/node/detect", map[string]string{}},
-		{"/api/alerts", map[string]string{}}, {"/api/backup", map[string]string{}},
+		{"/api/update/check", map[string]bool{"Force": false}}, {"/api/update/start", map[string]string{"ID": r.p.S.Node}}, {"/api/alerts", map[string]string{}}, {"/api/backup", map[string]string{}},
 		{"/api/dns/token", map[string]string{}}, {"/api/setup/https", map[string]string{}}, {"/api/setup/proxy", map[string]string{}}, {"/api/setup/check", map[string]string{}},
 		{"/api/join", creds{User: "jan", Pass: "dlugie-haslo-1"}},
 	} {
@@ -311,6 +315,66 @@ func TestFriendLimit(t *testing.T) {
 	}
 	r.ok(ad, "/api/bucket", bucketOf("domowy", true, []string{r.d["wspolny"]}))
 	if err := put("domowy", "x", 8*mb); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Znajomy przeciąga wysyłanie zapytania, a administrator w tym czasie zmienia
+// jego konto: stara kopia konta nie może wrócić do bazy.
+func TestSlowRequestCannotUndoBlock(t *testing.T) {
+	r := newFriendRig(t)
+	ad := r.login("admin")
+	g := grants{{Provider: r.d["wspolny"], Max: 100 << 20}}
+	r.account(ad, "jan", g)
+	slow := func(ck, path, body string, mid func()) int {
+		pr, pw := io.Pipe()
+		q := httptest.NewRequest("POST", path, pr)
+		q.Header.Set("X-JC", "1")
+		q.Header.Set("Cookie", "jc="+ck)
+		w := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() { r.h.ServeHTTP(w, q); close(done) }()
+		io.WriteString(pw, body[:1])
+		mid()
+		io.WriteString(pw, body[1:])
+		pw.Close()
+		<-done
+		return w.Code
+	}
+	pass := `{"Old":"dlugie-haslo-1","New":"dlugie-haslo-2"}`
+	block := map[string]any{"Name": "jan", "Role": store.Friend, "Disabled": true, "Grants": grants{}}
+	if c := slow(r.login("jan"), "/api/me/password", pass, func() { r.ok(ad, "/api/user", block) }); c != 401 {
+		t.Fatal(c)
+	}
+	var u store.User
+	if r.p.S.Get(store.KUser, "jan", &u); !u.Disabled || len(u.Grants) != 0 {
+		t.Fatal("blokada cofnięta", u)
+	}
+	// To samo z kopią konta wczytaną tuż przed zmianą.
+	r.account(ad, "jan", g)
+	r.p.S.Get(store.KUser, "jan", &u)
+	r.ok(ad, "/api/user", block)
+	if r.p.edit(&u, func(x *store.User) { x.TOTP = nil }) == nil {
+		t.Fatal("zapis starej kopii")
+	}
+	// Mniejszy limit zostaje, a zmiana hasła i tak się udaje.
+	r.account(ad, "jan", g)
+	r.p.S.Get(store.KUser, "jan", &u)
+	r.ok(ad, "/api/user", map[string]any{"Name": "jan", "Role": store.Friend, "Grants": grants{{Provider: r.d["wspolny"], Max: 1 << 20}}})
+	if err := r.p.edit(&u, func(x *store.User) { x.Recovery = []string{"x"} }); err != nil {
+		t.Fatal(err)
+	}
+	if r.p.S.Get(store.KUser, "jan", &u); u.Grants[0].Max != 1<<20 || len(u.Recovery) != 1 {
+		t.Fatal(u)
+	}
+	// Odcięty serwer mógł dostać decyzję, której tu jeszcze nie widać.
+	x := strings.Repeat("b", 32)
+	r.p.S.Put(store.Write{Kind: store.KNode, Key: x, Doc: store.Node{ID: x, Name: "odciety"}})
+	if r.p.edit(&u, func(*store.User) {}) == nil {
+		t.Fatal("znajomy zmienił konto mimo odciętego serwera")
+	}
+	r.p.S.Get(store.KUser, "admin", &u)
+	if err := r.p.edit(&u, func(*store.User) {}); err != nil {
 		t.Fatal(err)
 	}
 }

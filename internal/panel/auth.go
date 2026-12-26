@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -175,10 +176,12 @@ func (p *Panel) verify(r *http.Request, in creds) (*store.User, error) {
 	} else {
 		crypt.PassKey(in.Pass, make([]byte, 16)) // ten sam czas dla nieistniejącego konta
 	}
-	<-p.argon
 	if !ok || u.Disabled {
+		// Błąd liczy się, zanim ruszy następny z kolejki.
+		defer func() { <-p.argon }()
 		return bad(acc, guard.PerAccount)
 	}
+	<-p.argon
 	if len(u.TOTP) > 0 {
 		if in.Code == "" {
 			return nil, nil
@@ -198,9 +201,17 @@ func (p *Panel) verify(r *http.Request, in creds) (*store.User, error) {
 				// Tu dochodzi tylko ktoś, kto zna hasło, więc przerwy mogą być długie.
 				return bad(code, guard.PerIP)
 			}
-			u.Recovery = append(u.Recovery[:i:i], u.Recovery[i+1:]...)
-			if err := p.S.Put(store.Write{Kind: store.KUser, Key: u.Name, Doc: u}); err != nil {
+			used := u.Recovery[i]
+			fresh := false // ten sam kod wysłany dwa razy naraz działa raz
+			if err := p.edit(&u, func(x *store.User) {
+				n := len(x.Recovery)
+				x.Recovery = slices.DeleteFunc(x.Recovery, func(h string) bool { return h == used })
+				fresh = len(x.Recovery) < n
+			}); err != nil {
 				return nil, err
+			}
+			if !fresh {
+				return bad(code, guard.PerIP)
 			}
 			p.S.Event("warn", "logowanie", "%s użył(a) kodu zapasowego, zostało %d", u.Name, len(u.Recovery))
 		}
@@ -303,6 +314,40 @@ func (p *Panel) who(r *http.Request) *store.User {
 	return nil
 }
 
+// edit zmienia własne konto zalogowanego. Czyta je na nowo tuż przed zapisem,
+// żeby stara kopia nie przywróciła roli, limitów ani konta, które administrator
+// właśnie zablokował. Znajomy nie zmieni nic, gdy któryś serwer jest odcięty:
+// mogła tam czekać decyzja administratora, a jego zapis byłby nowszy.
+func (p *Panel) edit(u *store.User, f func(x *store.User)) error {
+	p.accounts.Lock()
+	defer p.accounts.Unlock()
+	var x store.User
+	if p.S.Get(store.KUser, u.Name, &x) != nil || x.Disabled || x.Role != u.Role || passMark(&x) != passMark(u) {
+		return httpErr{401, "Konto właśnie się zmieniło. Zaloguj się ponownie."}
+	}
+	if isFriend(&x) && !p.whole() {
+		return httpErr{503, "Jeden z serwerów jest niedostępny. Zmień ustawienia konta, gdy wróci."}
+	}
+	f(&x)
+	if err := p.S.Put(store.Write{Kind: store.KUser, Key: x.Name, Doc: x}); err != nil {
+		return err
+	}
+	*u = x
+	return nil
+}
+
+// whole: widać wszystkie serwery sieci.
+func (p *Panel) whole() bool {
+	ns, err := store.All[store.Node](p.S, store.KNode)
+	on := p.C.Online()
+	for id, n := range ns {
+		if !n.Revoked && id != p.S.Node && !slices.Contains(on, id) {
+			return false
+		}
+	}
+	return err == nil
+}
+
 // endSessions wylogowuje konto na wszystkich serwerach.
 func (p *Panel) endSessions(user string) error {
 	l, err := store.All[session](p.S, store.KSession)
@@ -345,17 +390,15 @@ func (p *Panel) totpEnable(u *store.User, code string) (any, error) {
 	if sec == nil || !p.checkTOTP(u.Name, sec, strings.TrimSpace(code)) {
 		return nil, httpErr{400, "Kod się nie zgadza. Sprawdź, czy zegar telefonu jest dobrze ustawiony."}
 	}
-	u.TOTP = p.E.Seal(sec, "totp/"+u.Name)
-	u.Recovery = nil
-	var codes []string
+	var codes, hashes []string
 	for range 10 {
 		c := strings.ToLower(b32.EncodeToString(crypt.Random(10)))
 		c = c[:4] + "-" + c[4:8] + "-" + c[8:12] + "-" + c[12:16]
 		codes = append(codes, c)
-		u.Recovery = append(u.Recovery, recHash(c))
+		hashes = append(hashes, recHash(c))
 	}
 	p.mu.Lock()
 	delete(p.pending, u.Name)
 	p.mu.Unlock()
-	return map[string]any{"codes": codes}, p.S.Put(store.Write{Kind: store.KUser, Key: u.Name, Doc: u})
+	return map[string]any{"codes": codes}, p.edit(u, func(x *store.User) { x.TOTP, x.Recovery = p.E.Seal(sec, "totp/"+x.Name), hashes })
 }

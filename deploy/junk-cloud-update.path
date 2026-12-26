@@ -1,0 +1,8 @@
+[Unit]
+Description=junk-cloud: czeka na sprawdzoną aktualizację z panelu
+
+[Path]
+PathChanged=/var/lib/junk-cloud/updates/apply
+
+[Install]
+WantedBy=multi-user.target

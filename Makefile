@@ -1,6 +1,9 @@
 GO ?= $(shell command -v go || echo $(HOME)/sdk/go/bin/go)
 VERSION ?= 0.8.0
-LD = -s -w -X main.version=$(VERSION)
+# LDX: dodatkowe -X, np. własny klucz i adres wydań w forku (internal/update).
+LDX ?=
+LD = -s -w -X main.version=$(VERSION) $(LDX)
+UNITS = deploy/install.sh deploy/junk-cloud.service deploy/junk-cloud-update.service deploy/junk-cloud-update.path
 
 .PHONY: build release packages site site-deploy test test-live
 build:
@@ -8,7 +11,7 @@ build:
 
 release:
 	for a in amd64 arm64; do CGO_ENABLED=0 GOARCH=$$a $(GO) build -trimpath -ldflags '$(LD)' -o dist/junk-cloud-linux-$$a . & done; wait
-	cp deploy/install.sh deploy/junk-cloud.service dist/
+	cp $(UNITS) dist/
 
 # Pliki wydania: linux i macOS, amd64 i arm64. Buduje je GitHub po wypchnięciu tagu.
 packages: package-linux-amd64 package-linux-arm64 package-darwin-amd64 package-darwin-arm64
@@ -18,7 +21,7 @@ packages: package-linux-amd64 package-linux-arm64 package-darwin-amd64 package-d
 package-%:
 	mkdir -p dist/stage/$* dist/packages
 	CGO_ENABLED=0 GOOS=$(word 1,$(subst -, ,$*)) GOARCH=$(word 2,$(subst -, ,$*)) $(GO) build -trimpath -ldflags '$(LD)' -o dist/stage/$*/junk-cloud-$* .
-	cp $(if $(findstring linux,$*),deploy/install.sh deploy/junk-cloud.service,deploy/mac.sh) dist/stage/$*/
+	cp $(if $(findstring linux,$*),$(UNITS),deploy/mac.sh) dist/stage/$*/
 	tar -czf dist/packages/junk-cloud-$*.tar.gz -C dist/stage/$* .
 
 # Strona panelu dla Cloudflare. FROM to adres S3 dowolnego działającego serwera.

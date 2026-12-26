@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -167,6 +168,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) error {
 	}
 	if !strings.HasPrefix(obj, k.Prefix) {
 		return errDenied
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		ct, m := headers(r.Header)
+		n := len(ct)
+		for k, v := range m {
+			n += len(k) + len(v)
+		}
+		if n > 8<<10 { // leżą w bazie na każdym serwerze
+			return &apiErr{400, "MetadataTooLarge", "Metadane pliku mogą mieć najwyżej 8 KB"}
+		}
 	}
 	return s.objectOp(q)
 }
@@ -522,7 +533,7 @@ func (s *Server) get(q *req) error {
 	// Strona HTML wrzucona do bucketu nie może działać z prawami tej domeny:
 	// panel i passkeye bywają pod sąsiednią.
 	h.Set("X-Content-Type-Options", "nosniff")
-	if t := strings.ToLower(h.Get("Content-Type")); strings.Contains(t, "html") || strings.Contains(t, "xml") || strings.Contains(t, "svg") {
+	if !inert(h.Get("Content-Type")) {
 		h.Set("Content-Security-Policy", "sandbox")
 	}
 	off, n, partial, ok := parseRange(rh.Get("Range"), v.Size)
@@ -564,6 +575,28 @@ func (s *Server) get(q *req) error {
 		panic(http.ErrAbortHandler)
 	}
 	return nil
+}
+
+// inert: typy, w których przeglądarka na pewno nie uruchomi skryptu. Lista
+// wyjątków, a nie zakazów, bo dokumentem bywa też np. text/xsl albo nagłówek
+// z dwoma typami. PDF w piaskownicy by się nie otworzył.
+func inert(ct string) bool {
+	t, _, err := mime.ParseMediaType(ct)
+	if err != nil || strings.Contains(ct, ",") {
+		return false
+	}
+	kind, _, _ := strings.Cut(t, "/")
+	switch {
+	case t == "image/svg+xml" || strings.Contains(t, "xml") || strings.Contains(t, "html"):
+		return false
+	case kind == "image" || kind == "video" || kind == "audio" || kind == "font":
+		return true
+	}
+	switch t {
+	case "text/plain", "application/pdf", "application/octet-stream", "binary/octet-stream", "application/json", "application/zip":
+		return true
+	}
+	return false
 }
 
 func parseRange(h string, size int64) (off, n int64, partial, ok bool) {

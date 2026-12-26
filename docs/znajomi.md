@@ -29,6 +29,16 @@ Na Macu komenda jest bez `sudo`, a skarbiec działa, dopóki otwarte jest okno t
 
 Panel skarbca jest na tym komputerze pod `http://127.0.0.1:7772`. Zapomniane hasło: zatrzymaj usługę i uruchom `junk-cloud passwd` jako użytkownik `junkcloud`.
 
+### Aktualizacje
+
+Program u znajomego aktualizujesz ze swojego panelu: Serwery → Skarbce znajomych → **Aktualizuj**. Działa też za NAT-em, a znajomy nic nie robi. Przejdzie tylko nowsze wydanie z podpisem autora, więc nie da się w ten sposób uruchomić u niego niczego innego. Gdy nowa wersja nie wstanie albo nie połączy się z siecią, komputer sam wraca do poprzedniej. Paczka po instalacji znika.
+
+Znajomy może to wyłączyć w swoim panelu (**Wyłącz zdalne aktualizacje**). Wtedy instaluje je sam, komendą powyżej z `sh -s update` na końcu.
+
+### Gdy jeden z Twoich serwerów padnie
+
+Skarbiec jest połączony ze wszystkimi serwerami z publicznym HTTPS naraz, więc po awarii jednego pozostałe korzystają z dysku dalej, bez przełączania. Nowe serwery poznaje sam. Gdy padną wszystkie, próbuje połączyć się co kilka sekund.
+
 ### Kto co widzi
 
 | | Znajomy | Ty |

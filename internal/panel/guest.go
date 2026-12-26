@@ -104,6 +104,13 @@ func Guest(v *vault.Vault) http.Handler {
 		}
 		return nil, v.Leave(in.On)
 	})
+	do("POST /api/vault/manual", false, func(_ http.ResponseWriter, _ *http.Request, b json.RawMessage) (any, error) {
+		var in struct{ On bool }
+		if json.Unmarshal(b, &in) != nil {
+			return nil, bad("Nieprawidłowe dane.")
+		}
+		return nil, v.SetManual(in.On)
+	})
 	do("POST /api/vault/token", false, func(_ http.ResponseWriter, r *http.Request, b json.RawMessage) (any, error) {
 		var in struct{ Token string }
 		json.Unmarshal(b, &in)

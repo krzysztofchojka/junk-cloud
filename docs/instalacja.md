@@ -75,14 +75,24 @@ W panelu (Serwery) nowy serwer powinien być „online”.
 
 | Co | Jak |
 |---|---|
-| Aktualizacja | komenda z punktu 2 z `sh -s update` zamiast `sh` na końcu |
+| Aktualizacja | panel → Serwery → **Aktualizuj** albo **Zaktualizuj wszystko** |
+| Aktualizacja ręczna | komenda z punktu 2 z `sh -s update` zamiast `sh` na końcu |
 | Konkretna wersja | `… \| sudo JC_VERSION=v0.8.0 sh -s update` |
 | Powrót do kreatora | panel → Serwery → Kreator serwera |
 | Log | `journalctl -u junk-cloud -f` |
 | Ustawienia | `/etc/junk-cloud/config.toml`, potem `sudo systemctl restart junk-cloud` |
 | Dane i klucze | `/var/lib/junk-cloud` |
 
-Aktualizacja przerywa działanie serwera na kilka do kilkunastu sekund. Aktualizuj serwery po kolei.
+### Aktualizacje z panelu
+
+Zakładka Serwery pokazuje wersję każdego serwera i skarbca. Gdy jest nowsza, administrator dostaje przycisk. Serwer znika na kilka do kilkunastu sekund, a **Zaktualizuj wszystko** robi to po kolei i zatrzymuje się przy pierwszym błędzie.
+
+- Paczkę pobiera z GitHuba serwer, z którego panelu klikasz, i to on wysyła ją pozostałym. Zostaje w jego `/var/lib/junk-cloud/updates`.
+- Każdy komputer sam sprawdza **podpis wydania** i przyjmuje tylko nowszą wersję. Przejęty serwer nie zainstaluje więc innym własnego programu.
+- Gdy nowa wersja nie wstanie, wraca poprzednia, a powód widać w panelu. Szczegóły: `journalctl -u junk-cloud-update`.
+- Wersje starsze niż 0.8.0 trzeba raz zaktualizować ręcznie.
+- Na macOS program podmienia się sam, ale bez automatycznego powrotu. Poprzedni leży obok jako `junk-cloud.old`.
+- Wspólnej strony na Cloudflare to nie obejmuje: po aktualizacji serwerów wgraj ją ponownie.
 
 ## macOS (do testów)
 
@@ -94,8 +104,12 @@ Te same komendy co w punkcie 2, ale **bez `sudo`**: na końcu `| sh`. Działa na
 
 ## Nowe wydanie (dla opiekuna repozytorium)
 
+Serwery przyjmują z panelu tylko wydania podpisane kluczem, którego część publiczna leży w `internal/update/release.pub`. Raz, przed pierwszym wydaniem, wklej klucz prywatny (cały plik PEM) na GitHubie: Settings → Secrets and variables → Actions → New repository secret, nazwa `JC_SIGN_KEY`. Trzymaj jego kopię poza GitHubem: bez niego trzeba ręcznie wgrać na każdy komputer wersję z nowym kluczem. Kto ma ten klucz albo może zmieniać repozytorium, może zainstalować swój program na wszystkich serwerach, więc włącz na GitHubie 2FA.
+
 ```sh
 git tag v0.8.0 && git push origin main v0.8.0
 ```
+
+W forku wygeneruj własną parę (`openssl genpkey -algorithm ed25519`), podmień `release.pub` i adres `base` w `internal/update/update.go`.
 
 GitHub uruchomi testy, zainstaluje program na próbę na Ubuntu, uruchomi go na Debianie i dopiero wtedy opublikuje pliki. Lokalnie te same pliki tworzy `make -j4 packages` (wynik w `dist/packages`).

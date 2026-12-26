@@ -83,6 +83,9 @@ func (c *Cluster) handler(from string) http.Handler {
 		io.Copy(w, f)
 	})
 	m.HandleFunc("/p/{id}/{op}", c.serveProvider)
+	if c.Up != nil {
+		m.Handle("POST /update", c.Up)
+	}
 	m.HandleFunc("POST /probe", func(w http.ResponseWriter, r *http.Request) { c.serveProbe(from, w, r) })
 	m.HandleFunc("/relay/{id}/{rest...}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")

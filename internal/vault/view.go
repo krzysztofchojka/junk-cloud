@@ -35,6 +35,7 @@ type View struct {
 	OutSpeed int64               `json:"out_speed"`
 	Days     map[string]Day      `json:"days"`
 	Links    []cluster.GuestLink `json:"links"`
+	Manual   bool                `json:"manual"`
 }
 
 func (v *Vault) View() View {
@@ -51,7 +52,7 @@ func (v *Vault) View() View {
 	o := View{Name: v.set.Name, Path: v.set.Path, Version: v.Version, Used: v.used, Quota: v.set.Quota, Free: u.Limit - u.Used, Files: v.files,
 		Ready: v.counted, Paused: v.set.Paused, Leaving: v.set.Leaving, RateBps: v.set.RateBps, Error: v.lastErr,
 		Since: v.st.Since, Started: v.started.UnixMilli(), In: v.st.In, Out: v.st.Out, Writes: v.st.Writes, Reads: v.st.Reads,
-		InSpeed: v.speed[0].rate(now), OutSpeed: v.speed[1].rate(now), Days: maps.Clone(v.st.Days), Links: links}
+		InSpeed: v.speed[0].rate(now), OutSpeed: v.speed[1].rate(now), Days: maps.Clone(v.st.Days), Links: links, Manual: v.set.Manual}
 	if err != nil {
 		o.Error = err.Error()
 	}
@@ -78,3 +79,6 @@ func (v *Vault) Leave(on bool) error { return v.change(func(s *Settings) { s.Lea
 func (v *Vault) User() store.User { return v.settings().User }
 
 func (v *Vault) SetUser(u store.User) error { return v.change(func(s *Settings) { s.User = u }) }
+
+// SetManual wyłącza albo włącza aktualizacje robione przez właściciela sieci.
+func (v *Vault) SetManual(on bool) error { return v.change(func(s *Settings) { s.Manual = on }) }

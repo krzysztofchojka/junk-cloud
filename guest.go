@@ -21,6 +21,7 @@ import (
 	"junkcloud/internal/panel"
 	"junkcloud/internal/provider"
 	"junkcloud/internal/store"
+	"junkcloud/internal/update"
 	"junkcloud/internal/vault"
 )
 
@@ -84,6 +85,9 @@ func runGuest(c *config.Config, id *cluster.Identity) error {
 	if err != nil {
 		return err
 	}
+	swapped := make(chan struct{})
+	up := update.NewTarget(c.Node.DataDir, version, func() { close(swapped) })
+	v.Updates(up)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	srv := &http.Server{Handler: panel.Guest(v), ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 2 * time.Minute, ErrorLog: log.New(io.Discard, "", 0)}
@@ -103,6 +107,10 @@ func runGuest(c *config.Config, id *cluster.Identity) error {
 	go func() { defer close(done); v.Run(ctx) }()
 	select {
 	case err = <-errc:
+		stop()
+	case <-swapped:
+		time.Sleep(time.Second) // odpowiedź dla serwera
+		err = restarting(up.Exe())
 		stop()
 	case <-ctx.Done():
 	}

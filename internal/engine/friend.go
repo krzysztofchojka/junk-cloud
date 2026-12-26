@@ -17,7 +17,54 @@ import (
 
 var ErrLimit = errors.New("limit miejsca na udostępnionym dysku jest wyczerpany")
 
-const maxFriendObjects = 1_000_000 // każdy plik zajmuje też miejsce w bazie sieci
+// Każdy plik, nawet pusty, zajmuje miejsce w bazie na wszystkich serwerach.
+var (
+	maxFriendObjects  int64 = 1_000_000
+	maxFriendVersions int64 = 2_000_000 // razem ze starymi i usuniętymi
+	maxFriendUploads  int64 = 1000      // rozpoczęte i niedokończone
+)
+
+type friendRows struct {
+	full bool
+	at   time.Time
+}
+
+// friendFull: znajomy ma już za dużo wpisów w bazie. Liczenie trwa, więc wynik
+// obowiązuje przez chwilę.
+func (e *Engine) friendFull(u *store.User) (bool, error) {
+	e.draftMu.Lock()
+	r, ok := e.rows[u.Name]
+	e.draftMu.Unlock()
+	if ok && time.Since(r.at) < rowsFor {
+		return r.full, nil
+	}
+	objs, err := e.S.Objects()
+	if err != nil {
+		return false, err
+	}
+	var n, v, up int64
+	for _, b := range e.Buckets() {
+		if b.Owner != u.Name {
+			continue
+		}
+		n += objs[b.Name].N
+		var x, y int64
+		if err := e.S.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM versions WHERE bucket=?1),(SELECT COUNT(*) FROM uploads WHERE bucket=?1)`, b.Name).Scan(&x, &y); err != nil {
+			return false, err
+		}
+		v, up = v+x, up+y
+	}
+	r = friendRows{n >= maxFriendObjects || v >= maxFriendVersions || up >= maxFriendUploads, time.Now()}
+	e.draftMu.Lock()
+	defer e.draftMu.Unlock()
+	if e.rows == nil {
+		e.rows = map[string]friendRows{}
+	}
+	e.rows[u.Name] = r
+	return r.full, nil
+}
+
+var rowsFor = 20 * time.Second
 
 // draft to zapisany kawałek, którego nie ma jeszcze w żadnym obiekcie.
 type draft struct {
@@ -97,18 +144,8 @@ func (e *Engine) FriendRoom(b *Bucket) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	objs, err := e.S.Objects()
-	if err != nil {
+	if full, err := e.friendFull(u); err != nil || full {
 		return 0, err
-	}
-	var n int64
-	for _, x := range e.Buckets() {
-		if x.Owner == u.Name {
-			n += objs[x.Name].N
-		}
-	}
-	if n >= maxFriendObjects {
-		return 0, nil
 	}
 	used, room := usedBy(sets), int64(unlimited)
 	for _, slot := range b.Mirror {
