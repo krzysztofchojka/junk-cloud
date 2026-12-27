@@ -12,6 +12,9 @@ import (
 // PanelPath: panel i jego API na porcie S3, gdy node ma ustawione [panel] site.
 const PanelPath = "/-/panel/"
 
+// DAVPath: WebDAV na porcie S3, żeby z internetu wystarczył port 443.
+const DAVPath = "/-/dav"
+
 // PublicS3 zwraca adres S3 osiągalny z internetu przez HTTPS albo "".
 func PublicS3(n store.Node, a store.Addr) string {
 	s := a.S3

@@ -6,7 +6,7 @@
 
 ![Pulpit](docs/img/pulpit.png)
 
-> Wersja 0.9.0, wczesna. Nie trzymaj tu jeszcze jedynej kopii ważnych danych.
+> Wersja 1.0.0. Jedyną kopię ważnych danych trzymaj także poza junk-cloud, jak przy każdym dysku.
 
 ## Co potrafi
 
@@ -110,8 +110,9 @@ Dysk dostępny tylko z jednej sieci (NAS w domu) przypisz do serwera, który go 
 
 Każdy dostęp (Dostęp → Nowy dostęp) jest do jednej usługi. Login to access key, a hasło to secret key. „Jak podłączyć” pokazuje host, port i folder dla wybranego serwera. Klucze sprzed wersji 0.9.0 działają dalej we wszystkich usługach.
 
-- **S3** działa dla każdego bucketu, ale tylko z adresami path-style (`serwer/bucket`). Cyberduck i WinSCP domyślnie łączą się z `bucket.serwer`, więc pokażą listę bucketów i nie wejdą do środka. Dla Cyberducka i Mountain Ducka pobierz z panelu gotowy profil, a w WinSCP ustaw Zaawansowane → Środowisko → S3 → styl adresu URL: ścieżka (Path).
+- **S3** działa dla każdego bucketu, ale tylko z adresami path-style (`serwer/bucket`). Cyberduck i WinSCP domyślnie łączą się z `bucket.serwer`, więc pokażą listę bucketów i nie wejdą do środka. Dla Cyberducka i Mountain Ducka pobierz z panelu gotową zakładkę (Dostęp → Jak podłączyć), a w WinSCP ustaw Zaawansowane → Środowisko → S3 → styl adresu URL: ścieżka (Path).
 - **SFTP, Samba i WebDAV** pokazują tylko wystawione buckety. Nowy dostęp wystawia zaznaczone sam, a ręcznie robisz to przez Buckety → Usługi.
+- **WebDAV** działa też pod adresem S3 (`https://serwer/-/dav/bucket`), więc z internetu wystarczy port 443.
 - **Samba** przyjmuje połączenia tylko z sieci prywatnych (LAN, VPN). Obsługuje SMB 2 z podpisywaniem, bez szyfrowania i bez blokad plików, więc nie otwieraj na niej baz danych ani jednego dokumentu z dwóch komputerów naraz.
 - **FTP** nie ma od wersji 0.9.0, bo wymagało kilkunastu otwartych portów. Dyski u dostawców FTP działają dalej.
 
@@ -206,7 +207,7 @@ Host w `listen` decyduje, kto się połączy: adres VPN, `127.0.0.1` (tylko ten 
 | Panel | 7772 | `[panel]` | jak wyżej | nie trzeba: z `site` działa też pod adresem S3 |
 | Sieć serwerów | 7773 | `[cluster]` | zawsze, wzajemny TLS 1.3 | nie trzeba: działa też przez 443 |
 | HTTPS z kreatora | 443 | (panel) | Let's Encrypt | tak |
-| WebDAV | 7774 | `[webdav]` | przez `tls_cert` lub reverse proxy | tak, z HTTPS |
+| WebDAV | 7774, a z internetu 443 | `[webdav]` | przez `tls_cert` lub reverse proxy | nie trzeba: działa też pod adresem S3 |
 | SFTP | 7775 | `[sftp]` | zawsze | tak |
 | Samba | 445 | `[smb]` | tylko podpisy, bez szyfrowania | nie: przyjmuje tylko sieci prywatne |
 

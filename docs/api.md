@@ -98,6 +98,7 @@ curl -u "$KEY:$SECRET" 'https://cloud.example.com/-/v1/endpoints?bucket=filmy'
 - `local_percent`: jaka część bucketu leży na dyskach tego serwera. Resztę pobiera od dostawców lub innych serwerów, więc pierwszy odczyt trwa dłużej. Od tej wartości zależy kolejność listy.
 - `this`: serwer, który odpowiedział.
 - `scope: private`: VPN lub sieć lokalna. Spróbuj i pomiń, jeśli nie odpowiada; sprawdź też, czy `/-/ping` zwraca ten sam `node`.
+- `webdav` zwykle ma adres `https://…/-/dav` na tym samym porcie co S3.
 - SFTP, Samba (`smb`) i WebDAV są na liście tylko wtedy, gdy bucket jest przez nie wystawiony.
 - Błędy to JSON z polami `code` i `error`.
 

@@ -422,16 +422,28 @@ func run(path string) error {
 	if err != nil {
 		return err
 	}
-	lm, err := listen("Samba", c.SMB.Listen)
-	if err != nil {
-		return err
+	// Port 445 bywa zajęty przez systemową Sambę. To nie powód, żeby nie
+	// działała reszta: wystarczy nie ogłaszać tego adresu.
+	var lm []net.Listener
+	var smbOn []string
+	for _, a := range strings.Split(c.SMB.Listen, ",") {
+		if a = strings.TrimSpace(a); a == "" {
+			continue
+		}
+		l, err := listen("Samba", a)
+		if err != nil {
+			log.Print("uwaga: ", err)
+			s.Event("warn", "samba", "nie działa na %s: %v", a, err)
+			continue
+		}
+		lm, smbOn = append(lm, l...), append(smbOn, a)
 	}
 	if len(c.OldFTP) > 0 {
 		log.Print("FTP: usługi już nie ma; użyj SFTP, a sekcję [ftp] usuń z pliku ustawień")
 	}
 	var sftp *gate.SFTP
 	svc := store.Services{S3: c.S3.Listen, S3TLS: c.S3.TLSCert != "", Panel: c.Panel.Listen, PanelTLS: c.Panel.TLSCert != "",
-		DAV: c.WebDAV.Listen, DAVTLS: c.WebDAV.TLSCert != "", SFTP: c.SFTP.Listen, SMB: c.SMB.Listen, Cluster: c.Cluster.Listen, Site: c.Panel.Site}
+		DAV: c.WebDAV.Listen, DAVTLS: c.WebDAV.TLSCert != "", SFTP: c.SFTP.Listen, SMB: strings.Join(smbOn, ", "), DAVWeb: true, Cluster: c.Cluster.Listen, Site: c.Panel.Site}
 	if len(lf) > 0 {
 		if sftp, err = gate.NewSFTP(e, filepath.Join(c.Node.DataDir, "ssh_host_key")); err != nil {
 			return fmt.Errorf("SFTP: %w", err)
@@ -457,6 +469,8 @@ func run(path string) error {
 	}
 	api := s3api.New(e, sec.Key, filepath.Join(c.Node.DataDir, "thumbs"))
 	api.Tunnel, api.Page = cl.ServeTunnel, panel.LinkPage()
+	files := &dav.Server{E: e}
+	api.DAV = files
 	fr := &front{s: s, h: api, dir: c.Node.DataDir, fixed: c.Node.Proxies}
 	p := &panel.Panel{S: s, E: e, C: cl, Cfg: c, Key: sec.Key, API: api, Front: fr, Up: up, Releases: &update.Store{Dir: filepath.Join(c.Node.DataDir, "updates", "wydania")},
 		Files: map[string][]byte{"api.md": apiDoc, "junkcloud.js": jsClient}}
@@ -502,7 +516,7 @@ func run(path string) error {
 		}
 		return nil
 	}
-	if err := errors.Join(serve(ls, api, c.S3.Service), serve(lp, ph, c.Panel.Service), serve(ld, &dav.Server{E: e}, c.WebDAV)); err != nil {
+	if err := errors.Join(serve(ls, api, c.S3.Service), serve(lp, ph, c.Panel.Service), serve(ld, files, c.WebDAV)); err != nil {
 		return err
 	}
 	fr.start()

@@ -189,6 +189,11 @@ func WriteGuest(path, name, data string, ips ...string) error {
 func Write(path, name, data, site string, ips ...string) error {
 	t := fmt.Sprintf(Template, name, data, site)
 	if len(ips) > 0 {
+		smb := []string{}
+		for _, ip := range ips {
+			smb = append(smb, net.JoinHostPort(ip, "445"))
+		}
+		t = strings.Replace(t, "[smb]                   # Samba (dysk sieciowy), tylko w sieci lokalnej i VPN\nlisten = \"\"", "[smb]                   # Samba (dysk sieciowy), tylko w sieci lokalnej i VPN\nlisten = "+strconv.Quote(strings.Join(smb, ", ")), 1)
 		for _, port := range []string{"7771", "7772", "7774", "7775"} {
 			l := "127.0.0.1:" + port
 			for _, ip := range ips {
@@ -197,7 +202,8 @@ func Write(path, name, data, site string, ips ...string) error {
 			t = strings.Replace(t, `listen = "127.0.0.1:`+port+`"`, "listen = "+strconv.Quote(l), 1)
 		}
 		a := strconv.Quote(net.JoinHostPort(ips[0], "7773"))
-		t = strings.Replace(t, `listen = ""  `, "listen = "+a+"  ", 1)
+		head, tail, _ := strings.Cut(t, "[cluster]") // nie [smb], które też ma puste listen
+		t = head + "[cluster]" + strings.Replace(tail, `listen = ""  `, "listen = "+a+"  ", 1)
 		t = strings.Replace(t, "advertise = []  ", "advertise = ["+a+"]  ", 1)
 	}
 	return create(path, t)

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 
 	"golang.org/x/net/webdav"
@@ -49,7 +50,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		w.Header().Set("WWW-Authenticate", `Basic realm="junk-cloud", charset="UTF-8"`)
-		http.Error(w, "Podaj klucz S3 jako login i hasło", 401)
+		http.Error(w, "Podaj login i hasło z panelu: Dostęp → Nowy dostęp → WebDAV", 401)
 		return
 	}
 	s.mu.Lock()
@@ -65,5 +66,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPut {
 		r = r.WithContext(files.WithSize(r.Context(), r.ContentLength))
 	}
-	(&webdav.Handler{FileSystem: fsys{f}, LockSystem: l}).ServeHTTP(w, r)
+	pre := ""
+	if strings.HasPrefix(r.URL.Path, nodes.DAVPath+"/") || r.URL.Path == nodes.DAVPath {
+		pre = nodes.DAVPath
+	}
+	(&webdav.Handler{Prefix: pre, FileSystem: fsys{f}, LockSystem: l}).ServeHTTP(w, r)
 }

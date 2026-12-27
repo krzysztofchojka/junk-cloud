@@ -293,6 +293,11 @@ func (p *Panel) friendState(u *store.User) (any, error) {
 				o.URLs[svc], public = l, true
 			}
 		}
+		// Samba działa tylko w sieci lokalnej lub VPN, więc znajomy, który w niej
+		// jest, musi znać ten adres. Innych prywatnych adresów nie pokazujemy.
+		if l := nodes.URLs(n, as[id])["smb"]; len(o.URLs) > 0 && len(l) > 0 {
+			o.URLs["smb"] = l
+		}
 		if o.Me || len(o.URLs) > 0 {
 			nodeL = append(nodeL, o)
 		}

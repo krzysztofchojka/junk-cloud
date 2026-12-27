@@ -26,6 +26,7 @@ import (
 	"junkcloud/internal/crypt"
 	"junkcloud/internal/engine"
 	"junkcloud/internal/guard"
+	"junkcloud/internal/nodes"
 	"junkcloud/internal/provider"
 	"junkcloud/internal/store"
 )
@@ -56,6 +57,8 @@ type Server struct {
 	Panel http.Handler
 	// Tunnel przyjmuje połączenia innych serwerów (cluster.TunnelPath).
 	Tunnel func(w http.ResponseWriter, r *http.Request, ip string)
+	// DAV to WebDAV pod nodes.DAVPath, żeby z internetu wystarczył port 443.
+	DAV http.Handler
 	// Linki do plików: strona, klucz klastra do przepustek i folder miniatur.
 	Page http.Handler
 	Key  []byte
@@ -99,6 +102,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.Page != nil && strings.HasPrefix(r.URL.Path, LinkPage) {
 		http.StripPrefix(strings.TrimSuffix(LinkPage, "/"), s.Page).ServeHTTP(w, r)
+		return
+	}
+	if s.DAV != nil && (r.URL.Path == nodes.DAVPath || strings.HasPrefix(r.URL.Path, nodes.DAVPath+"/")) {
+		if !safe(r) { // hasło idzie w każdym zapytaniu
+			http.Error(w, "WebDAV działa tu tylko przez HTTPS", http.StatusForbidden)
+			return
+		}
+		s.DAV.ServeHTTP(w, r)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/-/") {

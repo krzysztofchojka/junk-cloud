@@ -46,6 +46,17 @@ func TestSFTPDomain(t *testing.T) {
 	}
 }
 
+// WebDAV jest też pod adresem S3, ale tylko przez HTTPS.
+func TestDAVWeb(t *testing.T) {
+	n := store.Node{Svc: store.Services{DAV: "10.8.0.1:7774", DAVWeb: true}}
+	if g := list(URLs(n, store.Addr{S3: "https://node2.example.com"})["webdav"]); g != "public=https://node2.example.com/-/dav private=http://10.8.0.1:7774 " {
+		t.Error(g)
+	}
+	if g := list(URLs(n, store.Addr{S3: "http://node2.example.com"})["webdav"]); g != "private=http://10.8.0.1:7774 " {
+		t.Error(g)
+	}
+}
+
 func TestClean(t *testing.T) {
 	a, err := Clean(store.Addr{Domain: " NODE2.cloud.Example.com ", S3: "https://node2.example.com/", SFTP: "sftp://x.example.com:22"})
 	if err != nil || a.Domain != "node2.cloud.example.com" || a.S3 != "https://node2.example.com" {

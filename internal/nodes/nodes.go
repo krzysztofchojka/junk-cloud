@@ -97,6 +97,9 @@ func URLs(n store.Node, a store.Addr) map[string][]URL {
 		if x.set != "" {
 			add(x.set)
 		}
+		if s := PublicS3(n, a); x.name == "webdav" && n.Svc.DAVWeb && s != "" {
+			add(s + DAVPath)
+		}
 		for _, l := range strings.Split(x.listen, ",") {
 			host, port, err := net.SplitHostPort(strings.TrimSpace(l))
 			if err != nil {

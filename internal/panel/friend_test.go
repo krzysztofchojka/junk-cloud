@@ -235,6 +235,15 @@ func TestFriendSeesOnlyOwn(t *testing.T) {
 		t.Fatal("cudzy bucket wystawiony")
 	}
 
+	// Z prywatnych adresów znajomy zna tylko Sambę.
+	var nd store.Node
+	r.p.S.Get(store.KNode, r.p.S.Node, &nd)
+	nd.Svc.SMB, nd.Svc.SFTP = "10.0.0.9:445", "10.0.0.9:7775"
+	r.p.S.Put(store.Write{Kind: store.KNode, Key: nd.ID, Doc: nd})
+	if _, b := r.get(jan, "/api/state"); !strings.Contains(b, "smb://10.0.0.9") || strings.Contains(b, "sftp://10") || strings.Contains(b, "http://10") {
+		t.Fatal(b)
+	}
+
 	// Linki: tylko do własnych bucketów, a cudzych nie widać i nie da się zmienić.
 	if c, _ := r.do(jan, "/api/link", map[string]any{"Title": "x", "Bucket": "prywatne-filmy", "View": true}); c < 400 {
 		t.Fatal("link do cudzego bucketu")

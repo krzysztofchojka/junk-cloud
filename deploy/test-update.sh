@@ -53,7 +53,7 @@ G="S['guests'][0]['status']"; N="S['nodes'][0]['status']"
 (cd "$D/www" && exec python3 -m http.server 8900 --bind 127.0.0.1) >/dev/null 2>&1 & pids+=($!)
 cp "$D/0.90.1/$f" "$O/jc"
 pass=$("$O/jc" init -name dom -config "$O/c.toml" -data "$O/data" | awk '/^Hasło:/{print $2}')
-sed -i 's/127.0.0.1:777/127.0.0.1:1777/g; s/^listen = ""  /listen = "127.0.0.1:17773"  /; s/^advertise = \[\]/advertise = ["127.0.0.1:17773"]/' "$O/c.toml"
+sed -i 's/127.0.0.1:777/127.0.0.1:1777/g; /^\[cluster\]/,$ s/^listen = ""  /listen = "127.0.0.1:17773"  /; s/^advertise = \[\]/advertise = ["127.0.0.1:17773"]/' "$O/c.toml"
 "$O/jc" run -config "$O/c.toml" >"$O/log" 2>&1 & pids+=($!)
 for _ in $(seq 40); do api login "{\"User\":\"admin\",\"Pass\":\"$pass\"}" >/dev/null 2>&1 && break; sleep .5; done
 tok=$(api guest/invite '{"Name":"kolega"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')

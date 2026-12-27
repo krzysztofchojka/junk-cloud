@@ -57,6 +57,7 @@ type Services struct {
 	PanelTLS bool   `json:"panel_tls,omitempty"`
 	DAV      string `json:"webdav,omitempty"`
 	DAVTLS   bool   `json:"webdav_tls,omitempty"`
+	DAVWeb   bool   `json:"webdav_web,omitempty"` // WebDAV także pod adresem S3, w /-/dav/
 	SFTP     string `json:"sftp,omitempty"`
 	SSHKey   string `json:"ssh_key,omitempty"` // odcisk klucza serwera SFTP
 	SMB      string `json:"smb,omitempty"`

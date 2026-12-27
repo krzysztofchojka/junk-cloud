@@ -115,3 +115,57 @@ func TestDAV(t *testing.T) {
 	n, _ = do("pelny", "DELETE", "/jeden/nowy", nil)
 	want("delete", n, 204)
 }
+
+// Ten sam WebDAV pod adresem S3: ścieżki w odpowiedziach muszą mieć prefiks.
+func TestOverS3(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := store.Open(filepath.Join(dir, "db"), "n")
+	c, _ := engine.OpenCache(filepath.Join(dir, "c"), 100<<20)
+	e := engine.New(s, c, crypt.Random(32))
+	s.OnChange = e.Changed
+	ctx, stop := context.WithCancel(context.Background())
+	e.Start(ctx)
+	disk := filepath.Join(dir, "d")
+	os.Mkdir(disk, 0o700)
+	provider.InitLocal("p", disk, "")
+	s.Put(store.Write{Kind: store.KProvider, Key: "p", Doc: store.Provider{ID: "p", Name: "p", Type: "local", Node: "n", Params: map[string]string{"path": disk, "reserve": "1"}}})
+	s.Put(store.Write{Kind: store.KBucket, Key: "jeden", Doc: store.Bucket{Name: "jeden", Mirror: [][]string{{"p"}}, Ack: "safe", ChunkSize: 1 << 20, Share: []string{"webdav"}}})
+	for id, kind := range map[string]string{"dav": "webdav", "s3": "s3"} {
+		s.Put(store.Write{Kind: store.KS3Key, Key: id, Doc: store.S3Key{ID: id, Kind: kind, Secret: e.Seal("s", s3api.SecretAAD(id)), Buckets: []string{"*"}, Read: true, Write: true, Delete: true}})
+	}
+	api := s3api.New(e, nil, dir)
+	api.DAV = &Server{E: e}
+	h := httptest.NewServer(api)
+	t.Cleanup(func() { h.Close(); stop(); e.Wait(); s.Close() })
+	do := func(code int, user, m, p, body string, hd ...string) string {
+		t.Helper()
+		q, _ := http.NewRequest(m, h.URL+p, strings.NewReader(body))
+		q.SetBasicAuth(user, "s")
+		for i := 0; i < len(hd); i += 2 {
+			q.Header.Set(hd[i], hd[i+1])
+		}
+		rs, err := http.DefaultClient.Do(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rs.Body.Close()
+		b, _ := io.ReadAll(rs.Body)
+		if rs.StatusCode != code {
+			t.Fatalf("%s %s: %d zamiast %d: %s", m, p, rs.StatusCode, code, b)
+		}
+		return string(b)
+	}
+	do(401, "s3", "PROPFIND", "/-/dav/", "")
+	do(401, "nikt", "PROPFIND", "/-/dav/", "")
+	do(403, "dav", "PROPFIND", "/-/dav/", "", "X-Forwarded-Proto", "http")
+	do(201, "dav", "PUT", "/-/dav/jeden/a%20b.txt", "treść")
+	do(201, "dav", "MOVE", "/-/dav/jeden/a%20b.txt", "", "Destination", h.URL+"/-/dav/jeden/c.txt")
+	if b := do(200, "dav", "GET", "/-/dav/jeden/c.txt", ""); b != "treść" {
+		t.Fatal(b)
+	}
+	if b := do(207, "dav", "PROPFIND", "/-/dav/jeden/", "", "Depth", "1"); !strings.Contains(b, "<D:href>/-/dav/jeden/c.txt</D:href>") {
+		t.Fatal(b)
+	}
+	do(207, "dav", "PROPFIND", "/-/dav", "", "Depth", "1")
+	do(204, "dav", "DELETE", "/-/dav/jeden/c.txt", "")
+}
