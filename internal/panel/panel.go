@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"junkcloud/internal/alert"
 	"junkcloud/internal/cluster"
@@ -539,6 +540,9 @@ func (p *Panel) routes() {
 		t, err := p.C.Invite(in.Addr)
 		return map[string]string{"token": t}, err
 	})
+	handle(p, "POST /api/node/name", "admin", func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ ID, Name string }) (any, error) {
+		return nil, p.renameNode(u, in.ID, in.Name)
+	})
 	handle(p, "POST /api/node/revoke", "admin", func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ ID string }) (any, error) {
 		var n store.Node
 		if in.ID == p.S.Node {
@@ -734,6 +738,45 @@ func (p *Panel) state(u *store.User) (any, error) {
 		"summary": sum, "providers": provs, "buckets": bucks, "nodes": nodeL, "guests": p.guests(), "keys": keys, "users": users, "events": ev, "kit": kit, "alerts": al.Type, "fav": fav, "updates": upd,
 		"config": map[string]any{"cluster": p.Cfg.Cluster.Listen, "advertise": p.inviteAddrs(), "version": p.C.Version},
 	}, err
+}
+
+// renameNode zmienia nazwę pokazywaną wszędzie: w panelu, API i dzienniku.
+// Sieć rozpoznaje serwery po kluczu, więc niczego to nie rozłącza.
+func (p *Panel) renameNode(u *store.User, id, name string) error {
+	name = strings.Join(strings.Fields(name), " ")
+	if n := len([]rune(name)); n == 0 || n > 40 || strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return bad("Nazwa: od 1 do 40 znaków.")
+	}
+	ns, err := store.All[store.Node](p.S, store.KNode)
+	if err != nil {
+		return err
+	}
+	n, ok := ns[id]
+	if !ok || n.Revoked {
+		return store.ErrNotFound
+	}
+	if n.Name == name {
+		return nil
+	}
+	for k, x := range ns {
+		if k != id && !x.Revoked && (strings.EqualFold(x.Name, name) || strings.EqualFold(x.Conf, name)) {
+			return bad("Inny serwer ma już taką nazwę.")
+		}
+	}
+	// Serwer przy starcie zapisuje swój wpis; odcięty nadpisałby nową nazwę starą.
+	if id != p.S.Node && !slices.Contains(p.C.Online(), id) {
+		return bad("Ten serwer jest teraz niedostępny. Zmień nazwę, gdy wróci.")
+	}
+	old := n.Name
+	if n.Conf == "" {
+		n.Conf = old
+	}
+	n.Name = name
+	if err := p.S.Put(store.Write{Kind: store.KNode, Key: id, Doc: n}); err != nil {
+		return err
+	}
+	p.S.Event("info", "sieć", "%s zmienił(a) nazwę serwera %s na %s", u.Name, old, name)
+	return nil
 }
 
 func (p *Panel) objects(q url.Values) (any, error) {

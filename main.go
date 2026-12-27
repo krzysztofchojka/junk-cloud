@@ -440,6 +440,7 @@ func run(path string) error {
 		if old.Revoked {
 			return errors.New("ten node został odłączony od sieci; dołącz ponownie z nowym folderem danych")
 		}
+		me = me.Named(old)
 	}
 	cl.Start(ctx, lc...)
 	if old != me {

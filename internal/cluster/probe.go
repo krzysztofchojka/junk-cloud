@@ -43,7 +43,7 @@ func (c *Cluster) serveProbe(from string, w http.ResponseWriter, r *http.Request
 		fail(w, err)
 		return
 	}
-	json.NewEncoder(w).Encode(probe(r.Context(), c.Name, n, q))
+	json.NewEncoder(w).Encode(probe(r.Context(), c.myName(), n, q))
 }
 
 func probe(ctx context.Context, by string, n store.Node, q probeReq) Probe {

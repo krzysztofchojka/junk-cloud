@@ -25,7 +25,8 @@ const (
 type Node struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
-	Cert      string `json:"cert"` // sha256 klucza publicznego
+	Conf      string `json:"conf,omitempty"` // nazwa z pliku ustawień, gdy w panelu jest inna
+	Cert      string `json:"cert"`           // sha256 klucza publicznego
 	Advertise string `json:"advertise,omitempty"`
 	S3URL     string `json:"s3_url,omitempty"`
 	Location  string `json:"location,omitempty"`
@@ -320,4 +321,13 @@ func PrefixEnd(p string) string {
 		}
 	}
 	return ""
+}
+
+// Named ustala nazwę przy starcie: nadana w panelu zostaje, dopóki ktoś nie
+// zmieni nazwy w pliku ustawień.
+func (n Node) Named(old Node) Node {
+	if old.Conf != "" && old.Conf == n.Name && old.Name != "" {
+		n.Name, n.Conf = old.Name, old.Conf
+	}
+	return n
 }

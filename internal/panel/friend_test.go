@@ -152,7 +152,7 @@ func TestFriendSeesOnlyOwn(t *testing.T) {
 		{"/api/user/delete", map[string]string{"Name": "ola"}},
 		{"/api/kit", map[string]string{"Pass": "dlugie-haslo-1", "KitPass": "dlugie-haslo-12"}},
 		{"/api/invite", map[string]string{}}, {"/api/guest/invite", map[string]string{"Name": "x"}}, {"/api/guest/revoke", map[string]string{"ID": "x"}},
-		{"/api/node/revoke", map[string]string{"ID": "x"}}, {"/api/node/addr", map[string]string{}}, {"/api/node/detect", map[string]string{}},
+		{"/api/node/revoke", map[string]string{"ID": "x"}}, {"/api/node/addr", map[string]string{}}, {"/api/node/name", map[string]string{"ID": r.p.S.Node, "Name": "x"}}, {"/api/node/detect", map[string]string{}},
 		{"/api/update/check", map[string]bool{"Force": false}}, {"/api/update/start", map[string]string{"ID": r.p.S.Node}}, {"/api/alerts", map[string]string{}}, {"/api/backup", map[string]string{}},
 		{"/api/dns/token", map[string]string{}}, {"/api/setup/https", map[string]string{}}, {"/api/setup/proxy", map[string]string{}}, {"/api/setup/check", map[string]string{}},
 		{"/api/join", creds{User: "jan", Pass: "dlugie-haslo-1"}},

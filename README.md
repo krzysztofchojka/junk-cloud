@@ -6,7 +6,7 @@
 
 ![Pulpit](docs/img/pulpit.png)
 
-> Wersja 0.8.0, wczesna. Nie trzymaj tu jeszcze jedynej kopii ważnych danych.
+> Wersja 0.8.1, wczesna. Nie trzymaj tu jeszcze jedynej kopii ważnych danych.
 
 ## Co potrafi
 
@@ -142,6 +142,8 @@ Kreator sam doda subdomenę w Cloudflare, jeśli dostanie token:
 Token leży zaszyfrowany we wspólnej bazie i wystarcza dla wszystkich serwerów. To inny token niż ten do `make site-deploy`. Bez niego kreator pokaże rekord do dodania ręcznie.
 
 ### Domeny serwerów
+
+Nazwę serwera zmienisz przez Serwery → **Zmień nazwę**.
 
 Serwery → wybierz serwer → Domena i adresy. Panel sprawdzi, które usługi odpowiadają pod domeną i czy to na pewno ten serwer. Zapisane adresy widać w panelu każdego serwera i w API.
 

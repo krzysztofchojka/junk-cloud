@@ -211,8 +211,8 @@ func (c *Cluster) dialLoop() {
 
 func (c *Cluster) addrs(n store.Node) []string {
 	var o []string
-	for _, k := range []string{n.ID, n.Name} {
-		if a := c.Static[k]; a != "" {
+	for _, k := range []string{n.ID, n.Name, n.Conf} { // w [cluster.peers] mogła zostać dawna nazwa
+		if a := c.Static[k]; a != "" && !slices.Contains(o, a) {
 			o = append(o, a)
 		}
 	}
@@ -323,6 +323,15 @@ func (c *Cluster) kick(id string) {
 	for _, s := range ss {
 		s.y.Close()
 	}
+}
+
+// myName: nazwa nadana w panelu, a przed pierwszym zapisem ta z ustawień.
+func (c *Cluster) myName() string {
+	var n store.Node
+	if c.S.Get(store.KNode, c.ID.ID, &n) == nil && n.Name != "" {
+		return n.Name
+	}
+	return c.Name
 }
 
 func (c *Cluster) nodeName(id string) string {
@@ -462,7 +471,7 @@ func (c *Cluster) call(ctx context.Context, id, kind, method, path string, body 
 
 func (c *Cluster) me() hello {
 	v, _ := c.S.Vector()
-	return hello{ID: c.ID.ID, Name: c.Name, Build: c.Build(), Seen: c.seen(), Time: time.Now().UnixMilli(), Peers: c.direct(), Guests: c.guestIDs(), Vec: v}
+	return hello{ID: c.ID.ID, Name: c.myName(), Build: c.Build(), Seen: c.seen(), Time: time.Now().UnixMilli(), Peers: c.direct(), Guests: c.guestIDs(), Vec: v}
 }
 
 // peerLoop: powitanie co 10 s, wyrównywanie baz i wypychanie zmian na żywo.
