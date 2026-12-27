@@ -249,3 +249,46 @@ func TestDiskFence(t *testing.T) {
 		t.Fatal("cudzy dysk", w.Code)
 	}
 }
+
+// Dysk tylko do odczytu zgłasza awarię i powód, a po naprawie wraca sam.
+func TestReadOnlyDisk(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root pisze mimo uprawnień")
+	}
+	dir, disk, prov := t.TempDir(), t.TempDir(), crypt.ID()
+	if err := Create(dir, Settings{Provider: prov, Path: disk, Quota: 1 << 30}); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := cluster.LoadIdentity(cluster.NewKey())
+	v, err := Open(dir, id, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.counted = true
+	do := func(op string) (int, string) {
+		w := httptest.NewRecorder()
+		v.ServeHTTP(w, httptest.NewRequest("POST", "/p/"+prov+"/"+op+"?blob=data/aa/x", strings.NewReader("abc")))
+		return w.Code, w.Body.String()
+	}
+	if c, b := do("ping"); c != 200 {
+		t.Fatal(c, b)
+	}
+	root := filepath.Join(disk, Root(prov), "data")
+	os.Chmod(root, 0o500)
+	defer os.Chmod(root, 0o700)
+	for _, op := range []string{"put", "ping", "ping"} {
+		if c, b := do(op); c != 502 || !strings.Contains(b, "nie ma prawa pisać") || strings.Contains(b, disk) {
+			t.Fatal(op, c, b)
+		}
+	}
+	if !strings.Contains(v.View().Error, "chown") {
+		t.Fatal(v.View().Error)
+	}
+	os.Chmod(root, 0o700)
+	if c, b := do("ping"); c != 200 || v.View().Error != "" {
+		t.Fatal(c, b, v.View().Error)
+	}
+	if c, b := do("put"); c != 200 || v.View().Files != 1 {
+		t.Fatal(c, b)
+	}
+}

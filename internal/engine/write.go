@@ -237,7 +237,7 @@ func (e *Engine) replicate(b *Bucket, file string, c store.Chunk) func(context.C
 				return nil
 			}
 		}
-		return fmt.Errorf("za mało kopii (%d z %d): %w", ok, need, errors.Join(errs...))
+		return fmt.Errorf("%w (%d z %d): %w", ErrCopies, ok, need, errors.Join(errs...))
 	}
 }
 

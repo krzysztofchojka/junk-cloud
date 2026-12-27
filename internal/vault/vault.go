@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -69,6 +70,7 @@ type Vault struct {
 	files   int64
 	counted bool
 	lastErr string
+	broken  bool      // ostatni zapis się nie udał albo nie było jeszcze żadnego
 	last    time.Time // ostatnia operacja
 	speed   [2]meter
 	bps     *rate.Limiter
@@ -142,7 +144,7 @@ func Open(dir string, id *cluster.Identity, version string) (*Vault, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &Vault{Version: version, dir: dir, started: time.Now()}
+	v := &Vault{Version: version, dir: dir, started: time.Now(), broken: true}
 	if err := json.Unmarshal(b, &v.set); err != nil {
 		return nil, err
 	}
@@ -371,6 +373,9 @@ func (v *Vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		var u provider.Usage
 		if u, err = d.Ping(ctx); err == nil {
+			err = v.probe(ctx, d)
+		}
+		if err == nil {
 			v.mu.Lock()
 			// Tyle, ile naprawdę da się jeszcze zapisać: limit albo wolne miejsce.
 			free := max(0, u.Limit-u.Used-1<<30)
@@ -394,8 +399,49 @@ func (v *Vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if ctx.Err() == nil {
 			v.fault(err)
 		}
-		http.Error(w, "błąd dysku", http.StatusBadGateway) // ścieżki zostają u znajomego
+		http.Error(w, reason(err), http.StatusBadGateway) // ścieżki zostają u znajomego
 	}
+}
+
+// probe sprawdza zapis po starcie i po nieudanym zapisie. Dysk, który daje się
+// tylko czytać, ma być widoczny jako niedziałający, a nie raz tak, raz tak.
+func (v *Vault) probe(ctx context.Context, d provider.Driver) error {
+	v.mu.Lock()
+	need := v.broken
+	v.mu.Unlock()
+	if !need {
+		return nil
+	}
+	const blob = "data/zapis" // tam, gdzie leżą kawałki
+	_, err := d.Put(ctx, blob, 2, func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("ok")), nil })
+	if err != nil && !errors.Is(err, provider.ErrFull) { // pełny dysk nadal oddaje pliki
+		return err
+	}
+	if err == nil {
+		d.Delete(ctx, blob, "")
+	}
+	v.mu.Lock()
+	v.broken = false
+	v.mu.Unlock()
+	return nil
+}
+
+// reason mówi właścicielowi sieci, co się stało, bez ścieżek z komputera znajomego.
+func reason(err error) string {
+	var n syscall.Errno
+	switch {
+	case errors.Is(err, syscall.EROFS):
+		return "dysk znajomego: system pozwala tylko na odczyt folderu"
+	case errors.Is(err, fs.ErrPermission):
+		return "dysk znajomego: program nie ma prawa pisać w folderze"
+	case errors.Is(err, syscall.EIO):
+		return "dysk znajomego: błąd sprzętu przy zapisie lub odczycie"
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return "przerwane przesyłanie"
+	case errors.As(err, &n):
+		return "dysk znajomego: " + n.Error()
+	}
+	return "dysk znajomego nie działa; powód jest w jego panelu"
 }
 
 func (v *Vault) size(s Settings, blob string) int64 {
@@ -428,6 +474,9 @@ func (v *Vault) put(ctx context.Context, d provider.Driver, s Settings, blob str
 	defer v.mu.Unlock()
 	switch {
 	case err != nil:
+		if ctx.Err() == nil && !errors.Is(err, provider.ErrFull) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			v.broken = true
+		}
 		v.used -= n
 		v.files--
 	default:
@@ -443,8 +492,17 @@ func (v *Vault) put(ctx context.Context, d provider.Driver, s Settings, blob str
 func (v *Vault) fault(err error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	old := v.lastErr
 	if v.lastErr = ""; err != nil {
 		v.lastErr = err.Error()
+		if errors.Is(err, syscall.EROFS) {
+			v.lastErr += " (system pozwala tylko na odczyt; sprawdź, jak dysk jest zamontowany)"
+		} else if errors.Is(err, fs.ErrPermission) {
+			v.lastErr += " (na Linuksie: sudo chown -R junkcloud: folder)"
+		}
+	}
+	if v.lastErr != old && v.lastErr != "" {
+		log.Print("dysk: ", v.lastErr)
 	}
 }
 

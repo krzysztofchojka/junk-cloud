@@ -152,6 +152,9 @@ func (s *Server) asErr(w http.ResponseWriter, err error) *apiErr {
 		a = errRoom
 	case errors.Is(err, store.ErrNotFound):
 		a = errNoKey
+	case errors.Is(err, engine.ErrCopies):
+		a = &apiErr{503, "ServiceUnavailable", "Dysk tego bucketu nie przyjmuje teraz zapisu. Powód widać w panelu, w zakładce Dyski"}
+		w.Header().Set("Retry-After", "30")
 	case errors.Is(err, engine.ErrBusy), errors.Is(err, provider.ErrOffline), errors.Is(err, context.DeadlineExceeded):
 		a = &apiErr{503, "SlowDown", "Dyski nie nadążają albo są niedostępne, spróbuj za chwilę"}
 		w.Header().Set("Retry-After", "5")

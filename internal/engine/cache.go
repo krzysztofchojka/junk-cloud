@@ -17,6 +17,9 @@ import (
 	"junkcloud/internal/crypt"
 )
 
+// ErrCopies: dyski bucketu nie przyjęły tylu kopii, ilu wymaga.
+var ErrCopies = errors.New("za mało kopii")
+
 var ErrBusy = errors.New("cache pełny danych czekających na wysłanie")
 
 // Cache trzyma kawałki w postaci takiej, jak u providera (czyli zaszyfrowanej).

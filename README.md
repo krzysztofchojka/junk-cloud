@@ -6,7 +6,7 @@
 
 ![Pulpit](docs/img/pulpit.png)
 
-> Wersja 1.0.0. Jedyną kopię ważnych danych trzymaj także poza junk-cloud, jak przy każdym dysku.
+> Wersja 1.0.1. Jedyną kopię ważnych danych trzymaj także poza junk-cloud, jak przy każdym dysku.
 
 ## Co potrafi
 
