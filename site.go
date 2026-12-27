@@ -76,7 +76,7 @@ func site(from, out string) error {
 		return err
 	}
 	files := panel.Site(seed, host, map[string][]byte{"api.md": apiDoc, "junkcloud.js": jsClient})
-	cfg, _ := json.MarshalIndent(map[string]any{
+	conf := map[string]any{
 		"name":               "junk-cloud-panel",
 		"main":               "worker.js",
 		"compatibility_date": "2026-12-01",
@@ -85,18 +85,30 @@ func site(from, out string) error {
 		"routes":             []any{map[string]any{"pattern": u.Host, "custom_domain": true}},
 		"triggers":           map[string]any{"crons": []string{"*/5 * * * *"}},
 		"kv_namespaces":      []any{map[string]any{"binding": "NODES"}},
-		"assets": map[string]any{"directory": "./public", "not_found_handling": "404-page",
-			"run_worker_first": []string{"/nodes.json", "/-/*"}},
-	}, "", "  ")
-	// Tylko własny podfolder: resztę (np. wrangler.json z identyfikatorem KV
-	// dopisanym przy wdrożeniu) zostawiamy.
+		"assets": map[string]any{"directory": "./public", "binding": "ASSETS", "not_found_handling": "404-page",
+			"run_worker_first": []string{"/nodes.json", "/-/*", "/s/*"}},
+	}
+	// Z istniejącego wrangler.json (ma identyfikator KV dopisany przy wdrożeniu
+	// i zmiany właściciela) odświeżamy tylko to, od czego zależy worker.js.
+	if b, err := os.ReadFile(filepath.Join(out, "wrangler.json")); err == nil {
+		old := map[string]any{}
+		if err := json.Unmarshal(b, &old); err != nil {
+			return fmt.Errorf("wrangler.json: %w", err)
+		}
+		old["assets"] = conf["assets"]
+		conf = old
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	cfg, err := json.MarshalIndent(conf, "", "  ")
+	if err != nil {
+		return err
+	}
+	// Tylko własny podfolder: resztę zostawiamy.
 	if err := os.RemoveAll(filepath.Join(out, "public")); err != nil {
 		return err
 	}
-	all := map[string][]byte{"worker.js": workerJS, "seed.json": seed}
-	if _, err := os.Stat(filepath.Join(out, "wrangler.json")); err != nil {
-		all["wrangler.json"] = cfg
-	}
+	all := map[string][]byte{"worker.js": workerJS, "seed.json": seed, "wrangler.json": cfg}
 	for n, b := range files {
 		all["public/"+n] = b
 	}

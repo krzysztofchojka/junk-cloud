@@ -1,5 +1,5 @@
 // Package files pokazuje buckety jako drzewo folderów. Korzystają z niego
-// WebDAV, SFTP i FTP. Login i hasło to klucz S3, więc obowiązują te same
+// WebDAV, SFTP i Samba. Login i hasło to klucz S3, więc obowiązują te same
 // uprawnienia, a widać tylko buckety wystawione dla danej usługi.
 package files
 
@@ -25,14 +25,14 @@ import (
 // ErrLogin nie zdradza, czy zły był klucz, czy sekret.
 var ErrLogin = errors.New("zły klucz lub sekret, albo klucz jest wstrzymany")
 
-// FS to widok jednego zalogowanego klucza. svc: webdav | sftp | ftp.
+// FS to widok jednego zalogowanego klucza. svc: webdav | sftp | smb.
 type FS struct {
 	e   *engine.Engine
 	id  string
 	svc string
 }
 
-// tries jest wspólne dla SFTP, FTP i WebDAV, więc zmiana usługi nie daje
+// tries jest wspólne dla SFTP, Samby i WebDAV, więc zmiana usługi nie daje
 // nowych prób. Kluczy się nie blokuje: sekret jest losowy, a blokadą obcy
 // mógłby zatrzymać działającą aplikację.
 var tries = guard.New()
@@ -42,6 +42,12 @@ func Login(e *engine.Engine, svc, addr, id, pass string) (*FS, error) {
 	if id == "" && pass == "" { // klienci WebDAV pytają najpierw bez hasła
 		return nil, ErrLogin
 	}
+	return LoginBy(e, svc, addr, id, func(sec string) bool { return subtle.ConstantTimeCompare([]byte(sec), []byte(pass)) == 1 })
+}
+
+// LoginBy jest dla protokołów, które nie przesyłają hasła, tylko dowód jego
+// znajomości.
+func LoginBy(e *engine.Engine, svc, addr, id string, proof func(secret string) bool) (*FS, error) {
 	ip := guard.Net(addr)
 	// Za jednym adresem może stać kilka urządzeń: to, które już się logowało,
 	// działa dalej, gdy inne powtarza stare hasło.
@@ -49,7 +55,7 @@ func Login(e *engine.Engine, svc, addr, id, pass string) (*FS, error) {
 	if err := tries.Check(ip); err != nil && !seen {
 		return nil, err
 	}
-	f, err := login(e, svc, id, pass)
+	f, err := login(e, svc, id, proof)
 	if err != nil {
 		if tries.Fail(ip, guard.PerIP) {
 			e.S.Event("warn", "logowanie", "za dużo nieudanych prób %s z %s, kolejne z coraz dłuższą przerwą", svc, strings.TrimPrefix(ip, "ip/"))
@@ -63,11 +69,11 @@ func Login(e *engine.Engine, svc, addr, id, pass string) (*FS, error) {
 	return f, nil
 }
 
-func login(e *engine.Engine, svc, id, pass string) (*FS, error) {
+func login(e *engine.Engine, svc, id string, proof func(string) bool) (*FS, error) {
 	k, err := s3api.Key(e, id)
 	var sec string
 	if id == "" || err != nil || e.Unseal(k.Secret, s3api.SecretAAD(id), &sec) != nil ||
-		subtle.ConstantTimeCompare([]byte(sec), []byte(pass)) != 1 || !s3api.Active(k) {
+		!proof(sec) || !s3api.Active(k) || !k.For(svc) {
 		return nil, ErrLogin
 	}
 	return &FS{e, id, svc}, nil
@@ -77,7 +83,7 @@ func login(e *engine.Engine, svc, id, pass string) (*FS, error) {
 // działała też w otwartych sesjach.
 func (f *FS) key() *store.S3Key {
 	k, err := s3api.Key(f.e, f.id)
-	if err != nil || !s3api.Active(k) {
+	if err != nil || !s3api.Active(k) || !k.For(f.svc) {
 		return &store.S3Key{}
 	}
 	return k
@@ -526,3 +532,48 @@ func (u *upload) Stat() (fs.FileInfo, error)         { err := u.finish(); return
 func (u *upload) Read([]byte) (int, error)           { return 0, os.ErrInvalid }
 func (u *upload) Seek(int64, int) (int64, error)     { return 0, os.ErrInvalid }
 func (u *upload) Readdir(int) ([]fs.FileInfo, error) { return nil, os.ErrInvalid }
+
+// Can mówi, czy pod tą nazwą wolno czytać spis (write=false) albo zapisywać.
+func (f *FS) Can(name string, write bool) bool {
+	b, key, k, err := f.split(name)
+	if err != nil || b == nil {
+		return false
+	}
+	if write {
+		return key != "" && k.Write && k.inside(key)
+	}
+	return k.visible(key)
+}
+
+func (f *FS) CanRead(name string) bool {
+	b, key, k, err := f.split(name)
+	return err == nil && b != nil && k.Read && k.inside(key)
+}
+
+func (f *FS) CanDelete(name string) bool {
+	b, key, k, err := f.split(name)
+	return err == nil && b != nil && key != "" && k.Delete && k.inside(key)
+}
+
+// Same: to ten sam klucz.
+func (f *FS) Same(x *FS) bool { return f.id == x.id }
+
+// NoRoom: zapis odrzucił limit miejsca.
+func NoRoom(err error) bool { return errors.Is(err, engine.ErrLimit) || s3api.NoRoom(err) }
+
+// Space podaje wielkość i wolne miejsce bucketu dla programów, które o to
+// pytają. Bez limitu bucketu to umowne liczby: dyski mają różne limity, a
+// zbyt mała wartość zablokowałaby kopiowanie.
+func (f *FS) Space(bucket string) (total, free int64) {
+	const big = 8 << 40
+	b, err := f.e.Bucket(bucket)
+	if err != nil {
+		return 0, 0
+	}
+	o, _ := f.e.S.Objects()
+	used := o[bucket].Bytes
+	if total = big + used; b.Quota > 0 {
+		total = b.Quota
+	}
+	return total, max(0, total-used)
+}

@@ -172,7 +172,7 @@ func (p *Panel) wizardRoutes() {
 			p.S.Get(store.KAddr, p.S.Node, &a)
 			n := x.Addr
 			// Usługi, których sprawdzenie teraz nie objęło, zostają jak były.
-			for _, y := range []struct{ to, from *string }{{&n.Panel, &a.Panel}, {&n.DAV, &a.DAV}, {&n.SFTP, &a.SFTP}, {&n.FTP, &a.FTP}} {
+			for _, y := range []struct{ to, from *string }{{&n.Panel, &a.Panel}, {&n.DAV, &a.DAV}, {&n.SFTP, &a.SFTP}} {
 				if *y.to == "" && a.Domain == d {
 					*y.to = *y.from
 				}

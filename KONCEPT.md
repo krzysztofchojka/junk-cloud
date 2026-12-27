@@ -35,7 +35,7 @@ Do chmury (MinIO, FileJump) każdy node łączy się **bezpośrednio**. Do lokal
 | Język | Go, jeden plik binarny + usługa systemd, bez Dockera (amd64, arm64) | dobre strumieniowanie i sieć, prosta instalacja |
 | Baza | SQLite na każdym node | zero dodatkowych usług, node działa też bez sieci |
 | Synchronizacja | w czasie rzeczywistym po WebSocket + wyrównanie po rozłączeniu | patrz rozdz. 4 |
-| Dostęp dla aplikacji | **S3** główny, potem WebDAV i SFTP | S3 obsługuje prawie wszystko; zwykłe FTP pomijam, bo nie szyfruje haseł ani danych |
+| Dostęp dla aplikacji | **S3** główny, potem WebDAV, SFTP i Samba; linki dla ludzi | S3 obsługuje prawie wszystko; FTP pomijam, bo wymaga wielu portów, a bez TLS nie szyfruje haseł ani danych |
 | Zapis u providerów | kawałki po 32 MiB, nigdy nienadpisywane | patrz rozdz. 3 |
 | Panel | React + TypeScript + React Flow, wbudowany w binarkę | React Flow to gotowy edytor węzłów dla pipeline managera |
 

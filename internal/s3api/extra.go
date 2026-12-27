@@ -73,6 +73,9 @@ func (s *Server) login(r *http.Request) (*store.S3Key, *sigInfo, error) {
 	} else if !sig.verify(r, secret) {
 		return nil, nil, errSig
 	}
+	if !k.For("s3") {
+		return nil, nil, &apiErr{403, "AccessDenied", "To dostęp do usługi " + k.Kind + ", nie do S3. Utwórz w panelu dostęp S3."}
+	}
 	if !Active(k) {
 		return nil, nil, &apiErr{403, "AccessDenied", "Klucz wygasł albo jest wstrzymany"}
 	}

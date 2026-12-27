@@ -33,7 +33,7 @@ func TestLoginLimit(t *testing.T) {
 	}
 	for _, ip := range []string{"5.5.5.5:2", "5.5.5.6:2"} {
 		for range 5 {
-			if err := try("ftp", ip, "X", "zle"); !errors.Is(err, ErrLogin) {
+			if err := try("smb", ip, "X", "zle"); !errors.Is(err, ErrLogin) {
 				t.Fatal(ip, err)
 			}
 		}

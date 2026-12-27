@@ -20,6 +20,7 @@ const (
 	KFav      = "fav"     // klucz: konto; ulubione buckety w panelu
 	KSession  = "session" // klucz: skrót ciasteczka panelu
 	KGuest    = "guest"   // skarbiec znajomego; klucz: ID z jego klucza
+	KLink     = "link"    // link do plików; klucz: Link.ID
 )
 
 type Node struct {
@@ -58,7 +59,7 @@ type Services struct {
 	DAVTLS   bool   `json:"webdav_tls,omitempty"`
 	SFTP     string `json:"sftp,omitempty"`
 	SSHKey   string `json:"ssh_key,omitempty"` // odcisk klucza serwera SFTP
-	FTP      string `json:"ftp,omitempty"`
+	SMB      string `json:"smb,omitempty"`
 	Cluster  string `json:"cluster,omitempty"`
 	Site     string `json:"site,omitempty"` // wspólna strona panelu; API panelu jest wtedy także pod adresem S3
 }
@@ -71,7 +72,6 @@ type Addr struct {
 	Panel  string `json:"panel,omitempty"`
 	DAV    string `json:"webdav,omitempty"`
 	SFTP   string `json:"sftp,omitempty"`
-	FTP    string `json:"ftp,omitempty"`
 }
 
 type Provider struct {
@@ -110,7 +110,7 @@ type Bucket struct {
 	KeepDays  int        `json:"keep_days"` // karencja starych wersji
 	Quota     int64      `json:"quota,omitempty"`
 	Created   int64      `json:"created"`
-	Share     []string   `json:"share,omitempty"` // dodatkowe usługi: webdav | sftp | ftp
+	Share     []string   `json:"share,omitempty"` // dodatkowe usługi: webdav | sftp | smb
 }
 
 type User struct {
@@ -165,10 +165,13 @@ type Traffic struct {
 }
 
 type S3Key struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	Owner   string   `json:"owner"`
-	Secret  []byte   `json:"secret"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Owner  string `json:"owner"`
+	Secret []byte `json:"secret"`
+	// Kind: do czego jest ten dostęp: s3 | sftp | webdav | smb. Klucze sprzed
+	// 0.9.0 mają "" i działają wszędzie.
+	Kind    string   `json:"kind,omitempty"`
 	Buckets []string `json:"buckets"` // "*" = wszystkie
 	Prefix  string   `json:"prefix,omitempty"`
 	Read    bool     `json:"read"`
@@ -177,6 +180,28 @@ type S3Key struct {
 	Expires int64    `json:"expires,omitempty"`
 	Off     bool     `json:"off,omitempty"`    // wstrzymany
 	Friend  bool     `json:"friend,omitempty"` // właścicielem jest znajomy
+}
+
+// For: klucz pasuje do tej usługi.
+func (k *S3Key) For(svc string) bool { return k.Kind == "" || k.Kind == svc }
+
+// Link otwiera folder bucketu w przeglądarce każdemu, kto zna adres.
+type Link struct {
+	ID      string `json:"id"` // losowa końcówka adresu, jedyne zabezpieczenie bez hasła
+	Slug    string `json:"slug,omitempty"`
+	Title   string `json:"title"`
+	Owner   string `json:"owner"`
+	Friend  bool   `json:"friend,omitempty"` // właścicielem jest znajomy
+	Bucket  string `json:"bucket"`
+	Prefix  string `json:"prefix,omitempty"` // "" albo "folder/"
+	View    bool   `json:"view"`             // oglądanie i pobieranie
+	Upload  bool   `json:"upload"`           // dodawanie nowych plików
+	Hash    []byte `json:"hash,omitempty"`   // hasło (argon2id)
+	Salt    []byte `json:"salt,omitempty"`
+	Expires int64  `json:"expires,omitempty"`
+	Max     int64  `json:"max,omitempty"` // najwięcej bajtów jednego wysłanego pliku
+	Off     bool   `json:"off,omitempty"`
+	Created int64  `json:"created"`
 }
 
 type Chunk struct {

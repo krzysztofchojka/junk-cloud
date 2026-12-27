@@ -3,7 +3,6 @@ package gate
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"errors"
 	"io"
 	"net"
@@ -24,9 +23,9 @@ import (
 )
 
 type rig struct {
-	e         *engine.Engine
-	sftp, ftp string
-	fp        string
+	e    *engine.Engine
+	sftp string
+	fp   string
 }
 
 func setup(t *testing.T) *rig {
@@ -44,7 +43,7 @@ func setup(t *testing.T) *rig {
 	os.Mkdir(disk, 0o700)
 	provider.InitLocal("p", disk, "")
 	s.Put(store.Write{Kind: store.KProvider, Key: "p", Doc: store.Provider{ID: "p", Name: "p", Type: "local", Node: "n", Params: map[string]string{"path": disk, "reserve": "1"}}})
-	for b, sh := range map[string][]string{"jeden": {"sftp", "ftp"}, "ukryty": nil} {
+	for b, sh := range map[string][]string{"jeden": {"sftp"}, "ukryty": nil} {
 		s.Put(store.Write{Kind: store.KBucket, Key: b, Doc: store.Bucket{Name: b, Mirror: [][]string{{"p"}}, Ack: "safe", ChunkSize: 4 << 20, Share: sh}})
 	}
 	for id, k := range map[string]store.S3Key{
@@ -62,20 +61,11 @@ func setup(t *testing.T) *rig {
 	l1, _ := net.Listen("tcp", "127.0.0.1:0")
 	go g.Serve(ctx, l1)
 	r.sftp, r.fp = l1.Addr().String(), g.FP
-	cert, err := SelfSigned(filepath.Join(dir, "cert"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ports, _ := Ports("38100-38199")
-	f := &FTP{E: e, Ports: ports, Cert: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return cert, nil }}
-	l2, _ := net.Listen("tcp", "127.0.0.1:0")
-	go f.Serve(ctx, l2)
-	r.ftp = l2.Addr().String()
 	t.Cleanup(func() { stop(); e.Wait(); s.Close() })
 	return r
 }
 
-// TestDrivers łączy nasze sterowniki FTP i SFTP z naszymi serwerami.
+// TestDrivers łączy nasz sterownik SFTP z naszym serwerem.
 func TestDrivers(t *testing.T) {
 	r := setup(t)
 	for name, c := range map[string]struct {
@@ -83,9 +73,6 @@ func TestDrivers(t *testing.T) {
 		p   map[string]string
 	}{
 		"sftp":       {"sftp", map[string]string{"host": r.sftp, "hostkey": r.fp}},
-		"ftp":        {"ftp", map[string]string{"host": r.ftp}},
-		"ftp-tls":    {"ftp", map[string]string{"host": r.ftp, "tls": "explicit", "insecure": "true"}},
-		"ftp-certxx": {"ftp", map[string]string{"host": r.ftp, "tls": "explicit"}},
 		"sftp-klucz": {"sftp", map[string]string{"host": r.sftp, "hostkey": "SHA256:inny"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -94,9 +81,9 @@ func TestDrivers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.HasSuffix(name, "xx") || strings.HasSuffix(name, "klucz") {
+			if strings.HasSuffix(name, "klucz") {
 				if _, err := d.Ping(context.Background()); err == nil {
-					t.Fatal("połączono mimo złego certyfikatu lub klucza")
+					t.Fatal("połączono mimo złego klucza")
 				}
 				return
 			}

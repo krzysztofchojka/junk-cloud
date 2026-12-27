@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -202,7 +203,7 @@ func TestFriendSeesOnlyOwn(t *testing.T) {
 		ID  string `json:"access_key"`
 		Sec string `json:"secret_key"`
 	}
-	json.Unmarshal([]byte(r.ok(jan, "/api/key", map[string]any{"name": "k", "buckets": []string{"jan-foto"}, "read": true, "write": true, "delete": true})), &k)
+	json.Unmarshal([]byte(r.ok(jan, "/api/key", map[string]any{"name": "k", "kind": "webdav", "buckets": []string{"jan-foto"}, "read": true, "write": true, "delete": true})), &k)
 	var sk store.S3Key
 	r.p.S.Get(store.KS3Key, k.ID, &sk)
 	if !sk.Friend || sk.Owner != "jan" {
@@ -217,6 +218,53 @@ func TestFriendSeesOnlyOwn(t *testing.T) {
 	if _, err := files.Login(r.p.E, "webdav", "2.2.2.2:1", k.ID, k.Sec); err != nil {
 		t.Fatal(err)
 	}
+	// Klucz jest do jednej usługi, a jego bucket od razu się w niej pojawia.
+	if _, err := files.Login(r.p.E, "sftp", "2.2.2.2:1", k.ID, k.Sec); err == nil {
+		t.Fatal("dostęp WebDAV działa w SFTP")
+	}
+	var jb store.Bucket
+	if r.p.S.Get(store.KBucket, "jan-foto", &jb); !slices.Contains(jb.Share, "webdav") {
+		t.Fatal("bucket nie został wystawiony", jb.Share)
+	}
+	for _, in := range []map[string]any{{"name": "z", "kind": "smb", "buckets": []string{"prywatne-filmy"}, "read": true}, {"name": "z", "kind": "ftp", "buckets": []string{"jan-foto"}, "read": true}} {
+		if c, _ := r.do(jan, "/api/key", in); c < 400 {
+			t.Fatal("utworzono", in)
+		}
+	}
+	if r.p.S.Get(store.KBucket, "prywatne-filmy", &jb); slices.Contains(jb.Share, "smb") {
+		t.Fatal("cudzy bucket wystawiony")
+	}
+
+	// Linki: tylko do własnych bucketów, a cudzych nie widać i nie da się zmienić.
+	if c, _ := r.do(jan, "/api/link", map[string]any{"Title": "x", "Bucket": "prywatne-filmy", "View": true}); c < 400 {
+		t.Fatal("link do cudzego bucketu")
+	}
+	if c, _ := r.do(jan, "/api/link", map[string]any{"Title": "x", "Bucket": "jan-foto", "Prefix": "../x", "View": true}); c < 400 {
+		t.Fatal("zły folder")
+	}
+	var l struct{ ID, URL string }
+	json.Unmarshal([]byte(r.ok(jan, "/api/link", map[string]any{"Title": "Wesele Żani & Łukasza", "Bucket": "jan-foto", "Prefix": "wesele", "View": true, "Upload": true, "Pass": "sekret"})), &l)
+	if !strings.HasPrefix(l.URL, "https://a.example.com/-/s/wesele-zani-lukasza-") || !strings.HasSuffix(l.URL, l.ID) {
+		t.Fatal(l)
+	}
+	if _, b := r.get(ola, "/api/state"); strings.Contains(b, l.ID) {
+		t.Fatal("cudzy link widoczny")
+	}
+	if _, b := r.get(jan, "/api/state"); !strings.Contains(b, l.ID) || strings.Contains(b, `"salt"`) || strings.Contains(b, `"hash"`) {
+		t.Fatal("stan linku", b)
+	}
+	for _, x := range []string{"/api/link/delete", "/api/link/qr", "/api/link"} {
+		if c, _ := r.do(ola, x, map[string]any{"ID": l.ID, "Title": "x", "View": true}); c < 400 {
+			t.Fatal("cudzy link", x)
+		}
+	}
+	r.ok(jan, "/api/link/qr", map[string]any{"ID": l.ID})
+	r.ok(jan, "/api/link", map[string]any{"ID": l.ID, "Title": "Inny", "Bucket": "prywatne-filmy", "Prefix": "", "View": true})
+	var sl store.Link
+	if r.p.S.Get(store.KLink, l.ID, &sl); sl.Bucket != "jan-foto" || sl.Prefix != "wesele/" || sl.Title != "Inny" || len(sl.Hash) == 0 {
+		t.Fatal("zmiana linku", sl)
+	}
+
 	// Zablokowane konto to też martwe klucze, a nowe nie dziedziczy po starym.
 	r.ok(ad, "/api/user", map[string]any{"Name": "jan", "Role": store.Friend, "Disabled": true, "Grants": grants{}})
 	if x, _ := s3api.Key(r.p.E, k.ID); s3api.Active(x) {

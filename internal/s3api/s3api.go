@@ -21,6 +21,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/semaphore"
+
 	"junkcloud/internal/crypt"
 	"junkcloud/internal/engine"
 	"junkcloud/internal/guard"
@@ -54,6 +56,20 @@ type Server struct {
 	Panel http.Handler
 	// Tunnel przyjmuje połączenia innych serwerów (cluster.TunnelPath).
 	Tunnel func(w http.ResponseWriter, r *http.Request, ip string)
+	// Linki do plików: strona, klucz klastra do przepustek i folder miniatur.
+	Page http.Handler
+	Key  []byte
+	Dir  string
+
+	tries *guard.Guard
+	argon chan struct{}
+	zips  chan struct{}
+	pics  *semaphore.Weighted
+}
+
+// New przygotowuje bramkę; dir to folder na miniatury.
+func New(e *engine.Engine, key []byte, dir string) *Server {
+	return &Server{E: e, Key: key, Dir: dir, tries: guard.New(), argon: make(chan struct{}, 2), zips: make(chan struct{}, 4), pics: semaphore.NewWeighted(2)}
 }
 
 type req struct {
@@ -77,6 +93,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.Panel != nil && s.panel(w, r) {
 		return
 	}
+	if s.Key != nil && strings.HasPrefix(r.URL.Path, linkAPI) {
+		s.links(w, r)
+		return
+	}
+	if s.Page != nil && strings.HasPrefix(r.URL.Path, LinkPage) {
+		http.StripPrefix(strings.TrimSuffix(LinkPage, "/"), s.Page).ServeHTTP(w, r)
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/-/") {
 		s.Extra("s3", w, r)
 		return
@@ -87,26 +111,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := s.serve(w, r)
-	if err == nil {
+	if err == nil || errors.Is(err, context.Canceled) {
 		return
 	}
-	var a *apiErr
-	switch {
-	case errors.As(err, &a):
-	case errors.Is(err, context.Canceled):
-		return
-	case errors.Is(err, engine.ErrLimit):
-		a = errRoom
-	case errors.Is(err, store.ErrNotFound):
-		a = errNoKey
-	case errors.Is(err, engine.ErrBusy), errors.Is(err, provider.ErrOffline), errors.Is(err, context.DeadlineExceeded):
-		a = &apiErr{503, "SlowDown", "Dyski nie nadążają albo są niedostępne, spróbuj za chwilę"}
-		w.Header().Set("Retry-After", "5")
-	case errors.Is(err, io.ErrUnexpectedEOF):
-		a = &apiErr{400, "IncompleteBody", "Połączenie przerwane przed końcem danych"}
-	default:
-		a = &apiErr{500, "InternalError", "Błąd wewnętrzny, szczegóły w logu (" + id + ")"}
-	}
+	a := s.asErr(w, err)
 	if a.Status >= 500 {
 		log.Printf("s3 %s %s %s: %v", id, r.Method, r.URL.Path, err)
 	}
@@ -118,6 +126,30 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Code, Message, Resource, RequestId string
 		}{Code: a.Code, Message: a.Msg, Resource: r.URL.Path, RequestId: id})
 	}
+}
+
+// asErr zamienia błąd silnika na odpowiedź dla klienta.
+func (s *Server) asErr(w http.ResponseWriter, err error) *apiErr {
+	var a *apiErr
+	var wait guard.Wait
+	switch {
+	case errors.As(err, &a):
+	case errors.As(err, &wait):
+		a = &apiErr{429, "SlowDown", wait.Error()}
+		w.Header().Set("Retry-After", strconv.Itoa(wait.Seconds()))
+	case errors.Is(err, engine.ErrLimit):
+		a = errRoom
+	case errors.Is(err, store.ErrNotFound):
+		a = errNoKey
+	case errors.Is(err, engine.ErrBusy), errors.Is(err, provider.ErrOffline), errors.Is(err, context.DeadlineExceeded):
+		a = &apiErr{503, "SlowDown", "Dyski nie nadążają albo są niedostępne, spróbuj za chwilę"}
+		w.Header().Set("Retry-After", "5")
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		a = &apiErr{400, "IncompleteBody", "Połączenie przerwane przed końcem danych"}
+	default:
+		a = &apiErr{500, "InternalError", "Błąd wewnętrzny, szczegóły w logu (" + w.Header().Get("X-Amz-Request-Id") + ")"}
+	}
+	return a
 }
 
 func writeXML(w io.Writer, v any) error {
@@ -844,21 +876,32 @@ func (s *Server) startUpload(q *req) error {
 	if err := Quota(s.E, q.bucket, q.obj, 0); err != nil {
 		return err
 	}
-	_, wrapped := s.E.NewDEK(q.bucket)
-	d := upDoc{DEK: wrapped, Key: q.key.ID}
-	d.CType, d.Meta = headers(q.r.Header)
-	b, _ := json.Marshal(d)
-	id := crypt.ID()
-	if err := s.E.S.Tx(func(t *sql.Tx) error {
-		_, err := t.Exec(`INSERT INTO uploads VALUES(?,?,?,?,?)`, id, q.bucket.Name, q.obj, time.Now().UnixMilli(), b)
-		return err
-	}); err != nil {
+	ct, meta := headers(q.r.Header)
+	id, err := s.begin(q.bucket, q.obj, q.key.ID, ct, meta)
+	if err != nil {
 		return err
 	}
 	return s.xml(q.w, struct {
 		XMLName               xml.Name `xml:"http://s3.amazonaws.com/doc/2006-03-01/ InitiateMultipartUploadResult"`
 		Bucket, Key, UploadId string
 	}{Bucket: q.bucket.Name, Key: q.obj, UploadId: id})
+}
+
+func (s *Server) begin(b *engine.Bucket, key, by, ct string, meta map[string]string) (string, error) {
+	_, wrapped := s.E.NewDEK(b)
+	d, _ := json.Marshal(upDoc{ct, meta, wrapped, by})
+	id := crypt.ID()
+	return id, s.E.S.Tx(func(t *sql.Tx) error {
+		_, err := t.Exec(`INSERT INTO uploads VALUES(?,?,?,?,?)`, id, b.Name, key, time.Now().UnixMilli(), d)
+		return err
+	})
+}
+
+func (s *Server) moveUpload(id, key string) error {
+	return s.E.S.Tx(func(t *sql.Tx) error {
+		_, err := t.Exec(`UPDATE uploads SET key=? WHERE id=?`, key, id)
+		return err
+	})
 }
 
 func (s *Server) upload(q *req) (string, *upDoc, error) {
@@ -1173,3 +1216,6 @@ func (s *Server) listUploads(q *req) error {
 	}
 	return s.xml(q.w, o)
 }
+
+// NoRoom: odmowa z powodu limitu bucketu albo miejsca znajomego.
+func NoRoom(err error) bool { return errors.Is(err, errQuota) || errors.Is(err, errRoom) }

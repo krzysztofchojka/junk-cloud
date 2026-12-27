@@ -1,6 +1,7 @@
 // Worker strony panelu. Pliki strony Cloudflare podaje sam, bez udziału tego
 // kodu (za darmo i bez limitu). Worker obsługuje tylko:
 //   /nodes.json   lista serwerów, zapamiętana w KV i odświeżana co 5 minut
+//   /s/…          strona linku do plików
 //   /-/…          publiczne API junk-cloud, przekazywane do działającego serwera
 import seed from './seed.json';
 
@@ -91,6 +92,8 @@ export default {
     const url = new URL(req.url);
     if (url.pathname === '/nodes.json' || url.pathname === '/-/v1/nodes') return json(await known(env), 200, 'public, max-age=60');
     if (url.pathname.startsWith('/-/')) return relay(req, env, url);
+    // Link do plików: każdy adres /s/… to ta sama strona, a dane bierze z serwera.
+    if (url.pathname.startsWith('/s/')) return env.ASSETS.fetch(new Request(new URL('/link', url), {method: 'GET'}));
     return json({code: 'NotFound', error: 'Nie ma takiego adresu'}, 404);
   },
   async scheduled(_, env) {

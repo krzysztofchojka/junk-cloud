@@ -2,7 +2,6 @@
 package nodes
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -54,7 +53,7 @@ func Scope(host string) string {
 	return Public
 }
 
-// URLs zwraca adresy usług (s3, panel, webdav, sftp, ftp), najlepszy pierwszy.
+// URLs zwraca adresy usług (s3, panel, webdav, sftp, smb), najlepszy pierwszy.
 func URLs(n store.Node, a store.Addr) map[string][]URL {
 	o := map[string][]URL{}
 	if a.S3 == "" {
@@ -71,7 +70,7 @@ func URLs(n store.Node, a store.Addr) map[string][]URL {
 		{"panel", a.Panel, n.Svc.Panel, web(n.Svc.PanelTLS)},
 		{"webdav", a.DAV, n.Svc.DAV, web(n.Svc.DAVTLS)},
 		{"sftp", a.SFTP, n.Svc.SFTP, "sftp://"},
-		{"ftp", a.FTP, n.Svc.FTP, "ftp://"},
+		{"smb", "", n.Svc.SMB, "smb://"},
 	} {
 		by := map[string][]URL{}
 		add := func(u string) {
@@ -104,7 +103,11 @@ func URLs(n store.Node, a store.Addr) map[string][]URL {
 				continue
 			}
 			if ip, err := netip.ParseAddr(host); host != "" && (err != nil || !ip.IsUnspecified()) {
-				add(x.scheme + net.JoinHostPort(host, port))
+				h := net.JoinHostPort(host, port)
+				if x.name == "smb" {
+					h = strings.TrimSuffix(h, ":445") // Finder i Eksplorator nie lubią zbędnego portu
+				}
+				add(x.scheme + h)
 				continue
 			}
 			// 0.0.0.0: konkretny adres znamy tylko z ogłoszenia dla innych node'ów.
@@ -114,6 +117,13 @@ func URLs(n store.Node, a store.Addr) map[string][]URL {
 				}
 			}
 			add(x.scheme + net.JoinHostPort("127.0.0.1", port))
+			// SFTP na wszystkich adresach serwera, który ma domenę: szyfruje sam,
+			// więc działa pod nią bez niczego więcej.
+			if x.name == "sftp" && x.set == "" {
+				if u, err := url.Parse(PublicS3(n, a)); err == nil && u.Hostname() != "" {
+					add("sftp://" + net.JoinHostPort(u.Hostname(), port))
+				}
+			}
 		}
 		if l := append(append(by[Public], by[Private]...), by[Local]...); len(l) > 0 {
 			o[x.name] = l
@@ -175,7 +185,7 @@ func Clean(a store.Addr) (store.Addr, error) {
 		v       *string
 		name    string
 		schemes string
-	}{{&a.S3, "S3", "https http"}, {&a.Panel, "Panel", "https http"}, {&a.DAV, "WebDAV", "https http"}, {&a.SFTP, "SFTP", "sftp"}, {&a.FTP, "FTP", "ftp ftps"}} {
+	}{{&a.S3, "S3", "https http"}, {&a.Panel, "Panel", "https http"}, {&a.DAV, "WebDAV", "https http"}, {&a.SFTP, "SFTP", "sftp"}} {
 		*x.v = strings.TrimRight(strings.TrimSpace(*x.v), "/")
 		if *x.v == "" {
 			continue
@@ -263,19 +273,6 @@ func Detect(ctx context.Context, n store.Node, domain string) (store.Addr, map[s
 		fp, err := provider.HostKey(c, h)
 		if err == nil && fp != n.Svc.SSHKey {
 			err = errors.New("odpowiada inny serwer SSH")
-		}
-		return err
-	})
-	tcp("ftp", n.Svc.FTP, &a.FTP, func(h string) error {
-		c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", h)
-		if err != nil {
-			return err
-		}
-		defer c.Close()
-		c.SetDeadline(time.Now().Add(5 * time.Second))
-		l, err := bufio.NewReader(io.LimitReader(c, 512)).ReadString('\n')
-		if err == nil && !strings.Contains(l, "junk-cloud") {
-			err = errors.New("odpowiada inny serwer FTP")
 		}
 		return err
 	})

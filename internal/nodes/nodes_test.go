@@ -15,14 +15,14 @@ func list(l []URL) (o string) {
 
 func TestURLs(t *testing.T) {
 	n := store.Node{Advertise: "10.8.0.1:7773", S3URL: "https://stary.example.com/", Svc: store.Services{
-		S3: "127.0.0.1:7771, 10.8.0.1:7771", Panel: "127.0.0.1:7772", SFTP: "0.0.0.0:7775", DAV: ":7774", DAVTLS: true}}
+		S3: "127.0.0.1:7771, 10.8.0.1:7771", Panel: "127.0.0.1:7772", SFTP: "0.0.0.0:7775", DAV: ":7774", DAVTLS: true, SMB: "10.8.0.1:445"}}
 	u := URLs(n, store.Addr{SFTP: "sftp://node2.example.com:7775"})
 	for k, w := range map[string]string{
 		"s3":     "public=https://stary.example.com private=http://10.8.0.1:7771 local=http://127.0.0.1:7771 ",
 		"panel":  "local=http://127.0.0.1:7772 ",
 		"sftp":   "public=sftp://node2.example.com:7775 private=sftp://10.8.0.1:7775 local=sftp://127.0.0.1:7775 ",
 		"webdav": "private=https://10.8.0.1:7774 local=https://127.0.0.1:7774 ",
-		"ftp":    "",
+		"smb":    "private=smb://10.8.0.1 ",
 	} {
 		if g := list(u[k]); g != w {
 			t.Errorf("%s: %q, miało być %q", k, g, w)
@@ -30,6 +30,19 @@ func TestURLs(t *testing.T) {
 	}
 	if g := list(URLs(n, store.Addr{S3: "https://node2.example.com"})["s3"][:1]); g != "public=https://node2.example.com " {
 		t.Error("adres z panelu ma pierwszeństwo:", g)
+	}
+}
+
+// SFTP na wszystkich adresach dostaje domenę serwera; na samym VPN-ie nie.
+func TestSFTPDomain(t *testing.T) {
+	a := store.Addr{S3: "https://node2.example.com"}
+	n := store.Node{Advertise: "10.8.0.1:7773", Svc: store.Services{SFTP: "0.0.0.0:7775"}}
+	if g := list(URLs(n, a)["sftp"][:1]); g != "public=sftp://node2.example.com:7775 " {
+		t.Error(g)
+	}
+	n.Svc.SFTP = "10.8.0.1:7775"
+	if g := list(URLs(n, a)["sftp"]); g != "private=sftp://10.8.0.1:7775 " {
+		t.Error(g)
 	}
 }
 

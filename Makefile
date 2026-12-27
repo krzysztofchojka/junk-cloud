@@ -1,5 +1,5 @@
 GO ?= $(shell command -v go || echo $(HOME)/sdk/go/bin/go)
-VERSION ?= 0.8.2
+VERSION ?= 0.9.0
 # LDX: dodatkowe -X, np. własny klucz i adres wydań w forku (internal/update).
 LDX ?=
 LD = -s -w -X main.version=$(VERSION) $(LDX)

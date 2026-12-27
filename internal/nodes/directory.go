@@ -44,13 +44,19 @@ type Entry struct {
 	API      string `json:"api,omitempty"` // adres panelu; zapytania pod api/
 	WebDAV   string `json:"webdav,omitempty"`
 	SFTP     string `json:"sftp,omitempty"`
-	FTP      string `json:"ftp,omitempty"`
 }
 
 type Directory struct {
 	Site    string   `json:"site"`
 	Nodes   []Entry  `json:"nodes"`
 	Revoked []string `json:"revoked"` // odłączone: usuń je z zapamiętanej listy
+}
+
+func first(l []URL) string {
+	if len(l) == 0 {
+		return ""
+	}
+	return l[0].URL
 }
 
 // List układa publiczną listę serwerów sieci.
@@ -81,7 +87,7 @@ func List(s *store.Store, online []string, site string) (d Directory, err error)
 			return u
 		}
 		d.Nodes = append(d.Nodes, Entry{ID: id, Name: n.Name, Location: n.Location, Online: id == s.Node || slices.Contains(online, id),
-			S3: s3, API: API(n, a), WebDAV: pub(a.DAV), SFTP: pub(a.SFTP), FTP: pub(a.FTP)})
+			S3: s3, API: API(n, a), WebDAV: pub(a.DAV), SFTP: pub(first(URLs(n, a)["sftp"]))})
 	}
 	sort.Slice(d.Nodes, func(i, j int) bool { return d.Nodes[i].Name < d.Nodes[j].Name })
 	sort.Strings(d.Revoked)

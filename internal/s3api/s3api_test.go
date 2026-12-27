@@ -41,7 +41,7 @@ func setup(t *testing.T) (*httptest.Server, func(store.S3Key) *minio.Client) {
 		s.Put(store.Write{Kind: store.KBucket, Key: b, Doc: store.Bucket{Name: b, Encrypt: true, Key: crypt.SealBox(key, crypt.Random(32), "bucket/"+b),
 			Mirror: [][]string{{"p"}}, Ack: "safe", ChunkSize: 1 << 20, ReadAhead: 3}})
 	}
-	h := httptest.NewServer(&Server{E: e})
+	h := httptest.NewServer(New(e, key, filepath.Join(dir, "min")))
 	t.Cleanup(func() { h.Close(); stop(); e.Wait(); s.Close() })
 	return h, func(k store.S3Key) *minio.Client {
 		k.ID = "JC" + crypt.ID()[:18]

@@ -73,11 +73,11 @@ Każdy dysk ma osobny przełącznik i limit miejsca:
 | Dysk zaznaczony, limit 100 GB | tworzy na nim buckety i kopie, razem do 100 GB |
 | „To jego skarbiec” | limit nie jest wymagany, a bucket może leżeć tylko tam |
 
-Znajomy loguje się do tego samego panelu i widzi wyłącznie swoje buckety, pliki i klucze S3, nazwy przyznanych mu dysków oraz publiczne adresy serwerów. Nie zobaczy, co jeszcze jest na tych dyskach ani ile. Nazwy jego bucketów zaczynają się od nazwy konta, np. `jan-foto`.
+Znajomy loguje się do tego samego panelu i widzi wyłącznie swoje buckety, pliki, linki i dostępy (S3, SFTP, Samba, WebDAV), nazwy przyznanych mu dysków oraz publiczne adresy serwerów. Nie zobaczy, co jeszcze jest na tych dyskach ani ile. Nazwy jego bucketów zaczynają się od nazwy konta, np. `jan-foto`.
 
 - **Limit** liczy to, co naprawdę zajmuje dysk: także stare wersje, usunięte pliki do końca karencji i przerwane wysyłki (do doby). Gdy znajomy wysyła naraz przez kilka serwerów, limit może zostać na chwilę przekroczony.
 - **Każda kopia liczy się osobno:** plik 1 GB w dwóch kopiach zajmuje 1 GB na każdym z dwóch dysków.
-- **Zablokowanie konta** wyłącza też jego klucze S3. Konto da się usunąć dopiero po usunięciu jego bucketów.
+- **Zablokowanie konta** wyłącza też jego klucze i linki. Konto da się usunąć dopiero po usunięciu jego bucketów.
 - **Ty jako administrator** możesz odczytać pliki znajomego, bo klucze są na Twoich serwerach. Panel mówi mu o tym i radzi szyfrować poufne rzeczy u siebie, na przykład przez `rclone crypt`.
 - Znajomy korzysta z łącza i cache Twoich serwerów.
 

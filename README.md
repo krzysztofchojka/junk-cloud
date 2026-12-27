@@ -1,12 +1,12 @@
 # junk-cloud
 
-**Wiele tanich, wolnych i zawodnych dysków udaje jeden porządny.** Aplikacje widzą zwykłe S3, SFTP, FTP lub WebDAV. Dostawcy widzą tylko zaszyfrowane kawałki o losowych nazwach. Całością opiekuje się protogen w bluzie.
+**Wiele tanich, wolnych i zawodnych dysków udaje jeden porządny.** Aplikacje widzą zwykłe S3, SFTP, Sambę lub WebDAV. Dostawcy widzą tylko zaszyfrowane kawałki o losowych nazwach. Całością opiekuje się protogen w bluzie.
 
 *Self-hosted storage that joins cheap, slow and unreliable providers into mirrored, encrypted S3 buckets, synced live across your servers. Single Go binary, no Docker. The panel and docs are in Polish.*
 
 ![Pulpit](docs/img/pulpit.png)
 
-> Wersja 0.8.2, wczesna. Nie trzymaj tu jeszcze jedynej kopii ważnych danych.
+> Wersja 0.9.0, wczesna. Nie trzymaj tu jeszcze jedynej kopii ważnych danych.
 
 ## Co potrafi
 
@@ -16,6 +16,7 @@
 - **Szyfruje** treść (AES-256-GCM) i ukrywa nazwy, zanim cokolwiek opuści serwer.
 - **Kilka serwerów, jedna sieć:** ustawienia i lista plików są wspólne, a serwery bez publicznego adresu też działają.
 - **Dyski znajomych:** znajomy udostępnia miejsce i widzi tylko statystyki. Możesz mu dać konto do własnych bucketów, z limitem na każdym dysku ([opis](docs/znajomi.md)).
+- **Linki:** folder otwarty w przeglądarce z podglądem zdjęć i filmów. Goście pobierają i dodają swoje pliki bez konta.
 - **Cache z limitem** i wyprzedzanie odczytu dla HLS, dzięki którym wolny dostawca nie zacina filmu.
 - **Małe pliki w paczkach** u dostawców, którzy ich nie lubią.
 - **Własne API:** aplikacja pyta o serwery z jej bucketem i wybiera najszybszy ([docs/api.md](docs/api.md), w panelu pod `/docs/`, bez logowania).
@@ -57,7 +58,7 @@ Usługa działa jako użytkownik `junkcloud`, więc folder dodawany jako dysk mu
 2. Dodaj dyski. Program sam sprawdzi zapis, odczyt i usuwanie.
 3. **Pobierz zestaw ratunkowy** i trzymaj go poza tymi serwerami, a hasło w menedżerze haseł. Pobierz go ponownie po dodaniu dysku.
 4. Utwórz bucket i wybierz układ dysków.
-5. Utwórz klucz S3. Region `us-east-1`, adresowanie path-style. Uprawnienia zmienisz później bez wymiany sekretu.
+5. Dostęp → Nowy dostęp: wybierz S3, SFTP, Sambę lub WebDAV, a panel pokaże, co wpisać w programie. Uprawnienia zmienisz później bez wymiany hasła.
 6. Ustaw powiadomienia (Dostęp). Przychodzą, gdy dysk lub serwer nie działa ponad 2 minuty, i gdy wróci.
 
 Najszybciej jest postawić junk-cloud na tym samym serwerze co aplikacja i podać jej `http://127.0.0.1:7771`.
@@ -78,7 +79,7 @@ Każde pole „Kopia” to jedna pełna kopia bucketu. Kilka dysków w jednym po
 | Suma | A + B + C | suma | giną pliki z tego dysku |
 | Suma z kopią | A + B + C \| D | mniejsza ze stron | nic nie ginie |
 
-W sumie cały plik trafia na jeden dysk, wybierany według wolnego miejsca. Dzieli się tylko wtedy, gdy na żadnym dysku nie zmieści się w całości, gdy dysk zapełni się lub padnie w trakcie zapisu albo gdy rozmiaru nie było wiadomo z góry (SFTP, FTP, wysyłanie S3 w częściach).
+W sumie cały plik trafia na jeden dysk, wybierany według wolnego miejsca. Dzieli się tylko wtedy, gdy na żadnym dysku nie zmieści się w całości, gdy dysk zapełni się lub padnie w trakcie zapisu albo gdy rozmiaru nie było wiadomo z góry (SFTP, Samba, wysyłanie S3 w częściach).
 
 ### Wolny dysk
 
@@ -107,13 +108,28 @@ Dysk dostępny tylko z jednej sieci (NAS w domu) przypisz do serwera, który go 
 
 ## Wystawianie bucketów
 
-S3 działa dla każdego bucketu. SFTP, FTP i WebDAV włącza się osobno: Buckety → Wystaw. Login to access key, hasło to secret key, a uprawnienia są takie jak klucza. Karta bucketu pokazuje gotowe adresy i klucze, które mają do niego dostęp.
+Każdy dostęp (Dostęp → Nowy dostęp) jest do jednej usługi. Login to access key, a hasło to secret key. „Jak podłączyć” pokazuje host, port i folder dla wybranego serwera. Klucze sprzed wersji 0.9.0 działają dalej we wszystkich usługach.
+
+- **S3** działa dla każdego bucketu, ale tylko z adresami path-style (`serwer/bucket`). Cyberduck i WinSCP domyślnie łączą się z `bucket.serwer`, więc pokażą listę bucketów i nie wejdą do środka. Dla Cyberducka i Mountain Ducka pobierz z panelu gotowy profil, a w WinSCP ustaw Zaawansowane → Środowisko → S3 → styl adresu URL: ścieżka (Path).
+- **SFTP, Samba i WebDAV** pokazują tylko wystawione buckety. Nowy dostęp wystawia zaznaczone sam, a ręcznie robisz to przez Buckety → Usługi.
+- **Samba** przyjmuje połączenia tylko z sieci prywatnych (LAN, VPN). Obsługuje SMB 2 z podpisywaniem, bez szyfrowania i bez blokad plików, więc nie otwieraj na niej baz danych ani jednego dokumentu z dwóch komputerów naraz.
+- **FTP** nie ma od wersji 0.9.0, bo wymagało kilkunastu otwartych portów. Dyski u dostawców FTP działają dalej.
 
 ```sh
 sftp -P 7775 ACCESS_KEY@10.8.0.1
 ```
 
-Wysyłki SFTP i FTP nie da się wznowić od środka. Przerwany plik nie zostaje w buckecie, z jednym wyjątkiem: zwykły FTP nie pozwala odróżnić czystego zamknięcia połączenia od końca pliku.
+Wysyłki SFTP nie da się wznowić od środka, a przerwany plik nie zostaje w buckecie.
+
+## Linki
+
+Buckety lub Pliki → **Udostępnij linkiem** otwiera folder w przeglądarce każdemu, kto ma adres. Panel pokazuje też kod QR.
+
+- Trzy tryby: tylko oglądanie i pobieranie, także dodawanie, albo samo dodawanie, w którym goście nie widzą cudzych plików.
+- Gość nie skasuje ani nie podmieni pliku. Plik o zajętej nazwie dostaje dopisek „(2)”.
+- Można dodać hasło, datę ważności i limit wielkości pliku. Bez hasła zabezpiecza tylko losowa końcówka adresu, więc każdy, komu ktoś prześle link, też wejdzie.
+- Miniatury powstają dla JPEG, PNG i GIF. Zdjęcia HEIC z iPhone'a pokaże tylko Safari, a w innych przeglądarkach trzeba je pobrać.
+- Z panelem na Cloudflare link ma adres `https://cloud.example.com/s/…` i łączy się z najszybszym serwerem. Bez niego prowadzi do tego serwera.
 
 ## Kolejny serwer
 
@@ -150,7 +166,7 @@ Nazwę serwera zmienisz przez Serwery → **Zmień nazwę**.
 
 Serwery → wybierz serwer → Domena i adresy. Panel sprawdzi, które usługi odpowiadają pod domeną i czy to na pewno ten serwer. Zapisane adresy widać w panelu każdego serwera i w API.
 
-Dobrze sprawdza się jedna nazwa na serwer (`node1.example.com`, `node2.example.com`) i osobna dla panelu. W Cloudflare ustaw dla nazw serwerów „DNS only”: pośrednik ogranicza wielkość wysyłanych plików, nie przepuszcza SFTP i FTP i zafałszuje pomiar opóźnienia.
+Dobrze sprawdza się jedna nazwa na serwer (`node1.example.com`, `node2.example.com`) i osobna dla panelu. W Cloudflare ustaw dla nazw serwerów „DNS only”: pośrednik ogranicza wielkość wysyłanych plików, nie przepuszcza SFTP i zafałszuje pomiar opóźnienia.
 
 ## Panel na Cloudflare
 
@@ -192,7 +208,7 @@ Host w `listen` decyduje, kto się połączy: adres VPN, `127.0.0.1` (tylko ten 
 | HTTPS z kreatora | 443 | (panel) | Let's Encrypt | tak |
 | WebDAV | 7774 | `[webdav]` | przez `tls_cert` lub reverse proxy | tak, z HTTPS |
 | SFTP | 7775 | `[sftp]` | zawsze | tak |
-| FTP | 7776 i 7780–7799 | `[ftp]` | FTPS; bez niego tylko z sieci prywatnych | tak, z FTPS |
+| Samba | 445 | `[smb]` | tylko podpisy, bez szyfrowania | nie: przyjmuje tylko sieci prywatne |
 
 Nowa instalacja wystawia usługi na `127.0.0.1` i na adresach zaznaczonych w kreatorze. Port 7773 przydaje się tylko w VPN lub sieci lokalnej.
 
@@ -252,7 +268,7 @@ W Nginx Proxy Manager włącz „Websockets Support”, a resztę wpisz w Advanc
 - Nieudane logowania: po 5 błędach z jednego adresu IP kolejna próba dopiero po 10 s, potem po dwa razy dłuższej przerwie, najwyżej po 15 min. Po 5 błędach na jedno konto panelu, nawet z różnych adresów, przerwa rośnie od 5 s do 1 min; nie dotyczy adresu, z którego to konto już się logowało, ani passkeya. SFTP, FTP i WebDAV mają wspólny limit na adres IP. Liczniki są osobne na każdym serwerze i znikają po restarcie.
 - Zmiana adresu lub szyfrowania dysku FTP, SFTP, Samba i bunny.net wymaga ponownego wpisania hasła, żeby zapisane nie trafiło pod obcy adres.
 - Odłączony serwer nadal zna klucz sieci. Po włamaniu zmień dane dostępowe u dostawców i przenieś dane do nowej sieci.
-- Daty i prawa plików ustawiane przez klienta SFTP lub FTP są pomijane.
+- Daty i prawa plików ustawiane przez klienta SFTP lub Samby są pomijane.
 - Bez wersjonowania S3, ACL i polityk bucketów w API. Buckety tworzy się w panelu.
 
 ## Dla programisty
@@ -269,7 +285,7 @@ make test-live   # używa kont z .env (wzór: .env.example); pisze tylko w folde
 | `internal/cluster` | połączenia i synchronizacja serwerów |
 | `internal/store` | baza SQLite z replikowanymi rekordami |
 | `internal/vault` | skarbiec: strona komputera znajomego |
-| `internal/s3api`, `internal/dav`, `internal/gate` | S3, WebDAV, SFTP i FTP |
+| `internal/s3api`, `internal/dav`, `internal/gate`, `internal/smb` | S3 i linki, WebDAV, SFTP, Samba |
 | `internal/nodes` | adresy usług i sprawdzanie domen |
 | `internal/dns` | rekordy w Cloudflare |
 | `internal/panel` | panel i jego API |

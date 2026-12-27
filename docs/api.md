@@ -4,7 +4,7 @@
 
 Od administratora dostajesz cztery rzeczy: **endpoint** (adres serwera, np. `https://node2.example.com`), **access key**, **secret key** i **nazwę bucketu**. Adres tej strony to panel, a nie endpoint plików.
 
-Do plików służy standardowe S3, więc zadziała dowolny program lub biblioteka S3. Ustaw region `us-east-1` i adresowanie path-style.
+Do plików służy standardowe S3, więc zadziała dowolny program lub biblioteka S3. Ustaw region `us-east-1` i adresowanie path-style (`https://serwer/bucket`, a nie `https://bucket.serwer`).
 
 Przykład z rclone:
 
@@ -38,9 +38,9 @@ Wysyłanie w częściach trzeba skończyć na tym samym serwerze, na którym si�
 
 **`If-None-Match` i `If-Match` to nie blokada dla całej sieci.** Na jednym serwerze z kilku równoczesnych „utwórz, jeśli nie ma” udaje się dokładnie jedno. Dwa różne serwery mogą jednak przyjąć taki zapis oba, a zostanie późniejszy. Jeśli używasz tego jako blokady, kieruj wszystkie takie zapisy do jednego serwera albo trzymaj blokadę w bazie danych.
 
-### SFTP, FTP i WebDAV
+### SFTP, Samba i WebDAV
 
-Działają tylko dla bucketów, które administrator tak wystawił. Login to access key, hasło to secret key, a bucket jest folderem. FTP z internetu wymaga szyfrowania (FTPS, jawne TLS).
+Działają tylko dla bucketów, które administrator tak wystawił. Dostęp jest do jednej usługi, wybranej przy tworzeniu. Login to access key, hasło to secret key, a bucket jest folderem. Samba działa tylko w sieci lokalnej lub VPN.
 
 ```sh
 sftp -P 7775 KEY@node2.example.com
@@ -60,7 +60,7 @@ curl https://cloud.example.com/nodes.json
   "s3": "https://node2.example.com", "api": "https://node2.example.com/-/panel/"}]}
 ```
 
-- `s3`: endpoint dla aplikacji. Są tu tylko adresy z internetu; pola `webdav`, `sftp` i `ftp` pojawiają się, gdy administrator je ustawił.
+- `s3`: endpoint dla aplikacji. Są tu tylko adresy z internetu; pola `webdav` i `sftp` pojawiają się, gdy administrator je ustawił.
 - `online`: stan sprzed najwyżej kilku minut, więc i tak sprawdź serwer przez `/-/ping`.
 - `api`: panel tego serwera, aplikacje go nie potrzebują.
 - Tę samą listę, na żywo, podaje każdy serwer pod `/-/v1/nodes`.
@@ -98,7 +98,7 @@ curl -u "$KEY:$SECRET" 'https://cloud.example.com/-/v1/endpoints?bucket=filmy'
 - `local_percent`: jaka część bucketu leży na dyskach tego serwera. Resztę pobiera od dostawców lub innych serwerów, więc pierwszy odczyt trwa dłużej. Od tej wartości zależy kolejność listy.
 - `this`: serwer, który odpowiedział.
 - `scope: private`: VPN lub sieć lokalna. Spróbuj i pomiń, jeśli nie odpowiada; sprawdź też, czy `/-/ping` zwraca ten sam `node`.
-- SFTP, FTP i WebDAV są na liście tylko wtedy, gdy bucket jest przez nie wystawiony.
+- SFTP, Samba (`smb`) i WebDAV są na liście tylko wtedy, gdy bucket jest przez nie wystawiony.
 - Błędy to JSON z polami `code` i `error`.
 
 ### Gotowy klient

@@ -34,6 +34,7 @@ import (
 	"junkcloud/internal/panel"
 	"junkcloud/internal/provider"
 	"junkcloud/internal/s3api"
+	"junkcloud/internal/smb"
 	"junkcloud/internal/store"
 	"junkcloud/internal/update"
 )
@@ -421,13 +422,16 @@ func run(path string) error {
 	if err != nil {
 		return err
 	}
-	lt, err := listen("FTP", c.FTP.Listen)
+	lm, err := listen("Samba", c.SMB.Listen)
 	if err != nil {
 		return err
 	}
+	if len(c.OldFTP) > 0 {
+		log.Print("FTP: usługi już nie ma; użyj SFTP, a sekcję [ftp] usuń z pliku ustawień")
+	}
 	var sftp *gate.SFTP
 	svc := store.Services{S3: c.S3.Listen, S3TLS: c.S3.TLSCert != "", Panel: c.Panel.Listen, PanelTLS: c.Panel.TLSCert != "",
-		DAV: c.WebDAV.Listen, DAVTLS: c.WebDAV.TLSCert != "", SFTP: c.SFTP.Listen, FTP: c.FTP.Listen, Cluster: c.Cluster.Listen, Site: c.Panel.Site}
+		DAV: c.WebDAV.Listen, DAVTLS: c.WebDAV.TLSCert != "", SFTP: c.SFTP.Listen, SMB: c.SMB.Listen, Cluster: c.Cluster.Listen, Site: c.Panel.Site}
 	if len(lf) > 0 {
 		if sftp, err = gate.NewSFTP(e, filepath.Join(c.Node.DataDir, "ssh_host_key")); err != nil {
 			return fmt.Errorf("SFTP: %w", err)
@@ -451,7 +455,8 @@ func run(path string) error {
 	if err := e.Start(ctx); err != nil {
 		return err
 	}
-	api := &s3api.Server{E: e, Tunnel: cl.ServeTunnel}
+	api := s3api.New(e, sec.Key, filepath.Join(c.Node.DataDir, "thumbs"))
+	api.Tunnel, api.Page = cl.ServeTunnel, panel.LinkPage()
 	fr := &front{s: s, h: api, dir: c.Node.DataDir, fixed: c.Node.Proxies}
 	p := &panel.Panel{S: s, E: e, C: cl, Cfg: c, Key: sec.Key, API: api, Front: fr, Up: up, Releases: &update.Store{Dir: filepath.Join(c.Node.DataDir, "updates", "wydania")},
 		Files: map[string][]byte{"api.md": apiDoc, "junkcloud.js": jsClient}}
@@ -463,25 +468,13 @@ func run(path string) error {
 	for _, ln := range lf {
 		go func() { report(ctx, errc, sftp.Serve(ctx, ln)) }()
 	}
-	if len(lt) > 0 {
-		g := &gate.FTP{E: e, PublicIP: c.FTP.PublicIP}
-		if g.Ports, err = gate.Ports(c.FTP.PassivePorts); err != nil {
-			return err
+	if len(lm) > 0 {
+		m, err := smb.New(e, filepath.Join(c.Node.DataDir, "smb-tmp"))
+		if err != nil {
+			return fmt.Errorf("Samba: %w", err)
 		}
-		if c.FTP.TLSCert != "" {
-			g.Cert = certLoader(c.FTP.TLSCert, c.FTP.TLSKey)
-			if _, err := g.Cert(nil); err != nil {
-				return err
-			}
-		} else {
-			x, err := gate.SelfSigned(filepath.Join(c.Node.DataDir, "ftp_cert.pem"))
-			if err != nil {
-				return fmt.Errorf("FTP: %w", err)
-			}
-			g.Cert = func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return x, nil }
-		}
-		for _, ln := range lt {
-			go func() { report(ctx, errc, g.Serve(ctx, ln)) }()
+		for _, ln := range lm {
+			go func() { report(ctx, errc, m.Serve(ctx, ln)) }()
 		}
 	}
 	var srvs []*http.Server
@@ -594,6 +587,7 @@ func periodic(ctx context.Context, e *engine.Engine, api *s3api.Server) {
 		}
 		if n%60 == 0 {
 			api.AbortStale()
+			api.TrimThumbs()
 		}
 		if time.Now().Before(retry) || !e.Settled() || !e.Leader() || !e.BackupDue(time.Now()) {
 			continue

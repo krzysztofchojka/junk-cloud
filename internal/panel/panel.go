@@ -153,6 +153,7 @@ func (p *Panel) Init() http.Handler {
 	p.wizardRoutes()
 	p.guestRoutes()
 	p.updateRoutes()
+	p.linkRoutes()
 	p.static()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -443,15 +444,27 @@ func (p *Panel) routes() {
 			if err := p.S.Get(store.KS3Key, in.ID, &old); err != nil {
 				return nil, err
 			}
-			in.Owner, in.Secret, in.Friend = old.Owner, old.Secret, old.Friend
-			p.S.Event("info", "dostęp", "%s zmienił(a) uprawnienia klucza S3 %s", u.Name, in.Name)
+			in.Owner, in.Secret, in.Friend, in.Kind = old.Owner, old.Secret, old.Friend, old.Kind
+			p.S.Event("info", "dostęp", "%s zmienił(a) uprawnienia dostępu %s", u.Name, in.Name)
+			if err := p.expose(u, &in); err != nil {
+				return nil, err
+			}
 			return nil, p.S.Put(store.Write{Kind: store.KS3Key, Key: in.ID, Doc: in})
+		}
+		if in.Kind == "" {
+			in.Kind = "s3"
+		}
+		if kinds[in.Kind] == "" {
+			return nil, bad("Nieznany rodzaj dostępu.")
+		}
+		if err := p.expose(u, &in); err != nil {
+			return nil, err
 		}
 		in.ID = "JC" + strings.ToUpper(crypt.ID()[:18])
 		in.Owner = u.Name
 		sec := crypt.ID() + crypt.ID()[:8]
 		in.Secret = p.E.Seal(sec, s3api.SecretAAD(in.ID))
-		p.S.Event("info", "dostęp", "%s utworzył(a) klucz S3 %s", u.Name, in.Name)
+		p.S.Event("info", "dostęp", "%s utworzył(a) dostęp %s: %s", u.Name, kinds[in.Kind], in.Name)
 		return map[string]string{"access_key": in.ID, "secret_key": sec}, p.S.Put(store.Write{Kind: store.KS3Key, Key: in.ID, Doc: in})
 	})
 	handle(p, "POST /api/key/delete", store.Friend, func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ ID string }) (any, error) {
@@ -461,7 +474,7 @@ func (p *Panel) routes() {
 		if err := p.ownsKey(u, in.ID); err != nil {
 			return nil, err
 		}
-		p.S.Event("info", "dostęp", "%s usunął/usunęła klucz S3 %s", u.Name, in.ID)
+		p.S.Event("info", "dostęp", "%s usunął/usunęła dostęp %s", u.Name, in.ID)
 		return nil, p.S.Put(store.Write{Kind: store.KS3Key, Key: in.ID})
 	})
 	handle(p, "POST /api/user", "admin", func(w http.ResponseWriter, r *http.Request, u *store.User, in struct {
@@ -524,6 +537,11 @@ func (p *Panel) routes() {
 		ws, err := p.friendLeaves(in.Name)
 		if err != nil {
 			return nil, err
+		}
+		if ws == nil {
+			if ws, err = p.dropLinks(func(l store.Link) bool { return l.Owner == in.Name }); err != nil {
+				return nil, err
+			}
 		}
 		if err := p.endSessions(in.Name); err != nil {
 			return nil, err
@@ -733,9 +751,16 @@ func (p *Panel) state(u *store.User) (any, error) {
 	fav := []string{}
 	p.S.Get(store.KFav, u.Name, &fav)
 	ev, err := p.events(12)
+	if err != nil {
+		return nil, err
+	}
+	links, err := p.linksOf(u)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
 		"me":      uOut{u.Name, u.Role, len(u.TOTP) > 0, false, passkeyList(u), nil},
-		"summary": sum, "providers": provs, "buckets": bucks, "nodes": nodeL, "guests": p.guests(), "keys": keys, "users": users, "events": ev, "kit": kit, "alerts": al.Type, "fav": fav, "updates": upd,
+		"summary": sum, "providers": provs, "buckets": bucks, "nodes": nodeL, "guests": p.guests(), "keys": keys, "users": users, "events": ev, "links": links, "kit": kit, "alerts": al.Type, "fav": fav, "updates": upd,
 		"config": map[string]any{"cluster": p.Cfg.Cluster.Listen, "advertise": p.inviteAddrs(), "version": p.C.Version},
 	}, err
 }
@@ -1060,8 +1085,9 @@ func (p *Panel) saveBucket(u *store.User, in bucketIn) (any, error) {
 	if b.ChunkSize < 1<<20 || b.ChunkSize > 256<<20 || b.ReadAhead < 0 || b.ReadAhead > 32 || b.KeepDays < 0 || b.Quota < 0 {
 		return nil, bad("Wartości poza zakresem: kawałek 1–256 MiB, wyprzedzenie 0–32.")
 	}
+	b.Share = slices.DeleteFunc(b.Share, func(s string) bool { return s == "ftp" }) // usługa sprzed 0.9.0
 	for _, s := range b.Share {
-		if s != "webdav" && s != "sftp" && s != "ftp" {
+		if s != "webdav" && s != "sftp" && s != "smb" {
 			return nil, bad("Nieznana usługa.")
 		}
 	}
@@ -1172,6 +1198,11 @@ func (p *Panel) deleteBucket(n string) error {
 	if c > 0 {
 		return bad("Bucket nie jest pusty. Najpierw usuń z niego pliki.")
 	}
+	// Bez tego stare linki otworzyłyby nowy bucket o tej samej nazwie.
+	ws, err := p.dropLinks(func(l store.Link) bool { return l.Bucket == n })
+	if err != nil {
+		return err
+	}
 	p.S.Event("warn", "bucket "+n, "usunięto bucket")
-	return p.S.Put(store.Write{Kind: store.KBucket, Key: n})
+	return p.S.Put(append(ws, store.Write{Kind: store.KBucket, Key: n})...)
 }

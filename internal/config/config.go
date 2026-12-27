@@ -39,11 +39,12 @@ type Config struct {
 	SFTP   struct {
 		Listen string `toml:"listen"`
 	} `toml:"sftp"`
-	FTP struct {
-		Service
-		PassivePorts string `toml:"passive_ports"`
-		PublicIP     string `toml:"public_ip"`
-	} `toml:"ftp"`
+	// SMB działa tylko w sieci prywatnej: serwer odrzuca adresy z internetu.
+	SMB struct {
+		Listen string `toml:"listen"`
+	} `toml:"smb"`
+	// OldFTP: usługa usunięta w 0.9.0; stary plik ustawień ma się dalej wczytać.
+	OldFTP  map[string]any `toml:"ftp"`
 	Cluster struct {
 		Listen    string            `toml:"listen"`
 		Advertise []string          `toml:"advertise"`
@@ -81,8 +82,8 @@ tls_key = ""
 # wpisaniu panel i jego API działają też pod adresem S3: https://…/-/panel/
 site = %q
 
-# WebDAV, SFTP i FTP pokazują tylko buckety, które wystawisz w panelu.
-# Login to access key, hasło to secret key.
+# WebDAV, SFTP i Samba pokazują tylko buckety, które wystawisz w panelu.
+# Login i hasło tworzysz w panelu: Dostęp → Nowy dostęp.
 [webdav]
 listen = "127.0.0.1:7774"
 tls_cert = ""
@@ -91,12 +92,8 @@ tls_key = ""
 [sftp]
 listen = "127.0.0.1:7775"
 
-[ftp]                   # z internetu wpuszcza tylko z szyfrowaniem TLS
-listen = "127.0.0.1:7776"
-passive_ports = "7780-7799"   # te porty też trzeba otworzyć w zaporze
-public_ip = ""         # adres IPv4 dla klientów, gdy serwer stoi za NAT-em
-tls_cert = ""          # puste = własny certyfikat, klient musi go zaakceptować
-tls_key = ""
+[smb]                   # Samba (dysk sieciowy), tylko w sieci lokalnej i VPN
+listen = ""            # np. "10.8.0.1:445"; Windows i macOS oczekują portu 445
 
 [cluster]               # synchronizacja między node'ami (zawsze szyfrowana)
 listen = ""            # np. "10.8.0.1:7773"; zostaw puste na serwerze bez portów
@@ -141,16 +138,13 @@ func Load(path string) (*Config, error) {
 	if c.Cache.Size == "" {
 		c.Cache.Size = "10GB"
 	}
-	if c.FTP.PassivePorts == "" {
-		c.FTP.PassivePorts = "7780-7799"
-	}
 	if c.CacheBytes, err = Size(c.Cache.Size); err != nil {
 		return nil, err
 	}
 	if c.CacheBytes < 256<<20 {
 		return nil, fmt.Errorf("cache musi mieć co najmniej 256MB")
 	}
-	for _, s := range []Service{c.S3.Service, c.Panel.Service, c.WebDAV, c.FTP.Service} {
+	for _, s := range []Service{c.S3.Service, c.Panel.Service, c.WebDAV} {
 		if (s.TLSCert == "") != (s.TLSKey == "") {
 			return nil, fmt.Errorf("tls_cert i tls_key trzeba podać razem")
 		}
@@ -195,7 +189,7 @@ func WriteGuest(path, name, data string, ips ...string) error {
 func Write(path, name, data, site string, ips ...string) error {
 	t := fmt.Sprintf(Template, name, data, site)
 	if len(ips) > 0 {
-		for _, port := range []string{"7771", "7772", "7774", "7775", "7776"} {
+		for _, port := range []string{"7771", "7772", "7774", "7775"} {
 			l := "127.0.0.1:" + port
 			for _, ip := range ips {
 				l += ", " + net.JoinHostPort(ip, port)

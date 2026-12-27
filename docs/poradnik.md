@@ -103,7 +103,7 @@ W panelu:
 
 1. **Dyski → Dodaj dysk.** Program sprawdzi zapis, odczyt i usuwanie. Folder lokalny należy do serwera, z którym panel jest połączony; zmienisz go, klikając `admin @ nazwa` u góry.
 2. **Buckety → Nowy bucket.** „Kopie na każdym dysku” chronią przed awarią, „Zsumuj miejsce” daje najwięcej miejsca, ale bez kopii.
-3. **Dostęp:** utwórz klucz S3 dla aplikacji i zaznacz jej buckety. Sekret zobaczysz tylko raz.
+3. **Dostęp:** Nowy dostęp → S3, zaznacz buckety aplikacji. Secret key zobaczysz tylko raz.
 4. **Pobierz zestaw ratunkowy ponownie**, bo doszły nowe dyski.
 
 ## Krok 6. Podłącz aplikację

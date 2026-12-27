@@ -108,7 +108,7 @@ Te same komendy co w punkcie 2, ale **bez `sudo`**: na końcu `| sh`. Działa na
 Serwery przyjmują z panelu tylko wydania podpisane kluczem, którego część publiczna leży w `internal/update/release.pub`. Raz, przed pierwszym wydaniem, wklej klucz prywatny (cały plik PEM) na GitHubie: Settings → Secrets and variables → Actions → New repository secret, nazwa `JC_SIGN_KEY`. Trzymaj jego kopię poza GitHubem: bez niego trzeba ręcznie wgrać na każdy komputer wersję z nowym kluczem. Kto ma ten klucz albo może zmieniać repozytorium, może zainstalować swój program na wszystkich serwerach, więc włącz na GitHubie 2FA.
 
 ```sh
-git tag v0.8.2 && git push origin main v0.8.2
+git tag v0.9.0 && git push origin main v0.9.0
 ```
 
 W forku wygeneruj własną parę (`openssl genpkey -algorithm ed25519`), podmień `release.pub` i adres `base` w `internal/update/update.go`.

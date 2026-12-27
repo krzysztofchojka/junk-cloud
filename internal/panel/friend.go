@@ -172,7 +172,10 @@ func (p *Panel) friendLeaves(name string) ([]store.Write, error) {
 			return nil, bad("To konto ma jeszcze bucket " + b.Name + ". Usuń go najpierw albo tylko zablokuj konto.")
 		}
 	}
-	var ws []store.Write
+	ws, err := p.dropLinks(func(l store.Link) bool { return l.Owner == name })
+	if err != nil {
+		return nil, err
+	}
 	for id, k := range ks {
 		if k.Owner == name {
 			ws = append(ws, store.Write{Kind: store.KS3Key, Key: id})
@@ -313,9 +316,13 @@ func (p *Panel) friendState(u *store.User) (any, error) {
 	fav := []string{}
 	p.S.Get(store.KFav, u.Name, &fav)
 	fav = slices.DeleteFunc(fav, func(n string) bool { return p.owns(u, n) != nil })
+	links, err := p.linksOf(u)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
 		"me":      map[string]any{"name": u.Name, "role": u.Role, "totp": len(u.TOTP) > 0, "passkeys": passkeyList(u), "prefix": u.BucketPrefix()},
-		"summary": sum, "providers": provs, "buckets": bucks, "nodes": nodeL, "guests": []any{}, "keys": keys, "users": []any{}, "events": []any{},
+		"summary": sum, "providers": provs, "buckets": bucks, "nodes": nodeL, "guests": []any{}, "keys": keys, "users": []any{}, "events": []any{}, "links": links,
 		"kit": kitInfo{}, "alerts": "", "fav": fav, "config": map[string]any{"version": p.C.Version},
 	}, nil
 }

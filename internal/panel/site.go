@@ -24,7 +24,7 @@ func Site(seed []byte, host string, docs map[string][]byte) map[string][]byte {
 }
 
 func csp(connect string) string {
-	s := "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+	s := "default-src 'self'; img-src 'self' data: blob: " + connect + "; media-src 'self' " + connect + "; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 	if connect != "" {
 		s += "; connect-src 'self' " + connect
 	}

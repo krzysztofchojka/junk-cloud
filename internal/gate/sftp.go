@@ -1,4 +1,4 @@
-// Package gate to serwery SFTP i FTP dla bucketów wystawionych w panelu.
+// Package gate to serwer SFTP dla bucketów wystawionych w panelu.
 package gate
 
 import (
@@ -164,7 +164,7 @@ func (h *sftpFS) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 		f.Close()
 		return nil, errors.Join(err, sftp.ErrSSHFxFailure)
 	}
-	return &reader{f: f, size: i.Size(), blocks: map[int64][]byte{}}, nil
+	return files.NewReaderAt(f, i.Size()), nil
 }
 
 func (h *sftpFS) Filewrite(r *sftp.Request) (io.WriterAt, error) {
@@ -232,68 +232,6 @@ func readDir(ctx context.Context, v *files.FS, name string) ([]os.FileInfo, erro
 	defer f.Close()
 	return f.Readdir(-1)
 }
-
-// reader zamienia strumień na odczyt spod dowolnego miejsca. Klient pyta
-// o wiele porcji naraz i przychodzą trochę pomieszane, więc ostatnie bloki
-// zostają w pamięci, a strumień jest przewijany tylko przy prawdziwym skoku.
-type reader struct {
-	mu     sync.Mutex
-	f      files.File
-	size   int64
-	next   int64 // numer bloku, który wyda strumień
-	blocks map[int64][]byte
-}
-
-const (
-	blockSize = 256 << 10
-	keepBack  = 24
-)
-
-func (r *reader) block(n int64) ([]byte, error) {
-	if b := r.blocks[n]; b != nil {
-		return b, nil
-	}
-	if n < r.next || n > r.next+keepBack {
-		if _, err := r.f.Seek(n*blockSize, io.SeekStart); err != nil {
-			return nil, err
-		}
-		r.next = n
-		clear(r.blocks)
-	}
-	for {
-		b := make([]byte, min(blockSize, r.size-r.next*blockSize))
-		if _, err := io.ReadFull(r.f, b); err != nil {
-			return nil, err
-		}
-		r.blocks[r.next] = b
-		delete(r.blocks, r.next-keepBack)
-		r.next++
-		if r.next > n {
-			return b, nil
-		}
-	}
-}
-
-func (r *reader) ReadAt(p []byte, off int64) (int, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	n := 0
-	for n < len(p) {
-		if off >= r.size {
-			return n, io.EOF
-		}
-		b, err := r.block(off / blockSize)
-		if err != nil {
-			return n, err
-		}
-		m := copy(p[n:], b[off%blockSize:])
-		n += m
-		off += int64(m)
-	}
-	return n, nil
-}
-
-func (r *reader) Close() error { return r.f.Close() }
 
 // writer układa porcje w kolejności. Plik z dziurą nie zostanie zapisany.
 type writer struct {

@@ -46,6 +46,7 @@ async function find(){
  return n}
 export const choose=()=>choosing??=find().finally(()=>{choosing=null});
 export async function setServer(id){await choosing;fixed=id;save('jc-panel',id);cur=null;return choose()}
+export const failed=n=>{if(cur===n)cur=null}; // następne zapytanie wybierze inny serwer
 export const measure=()=>Promise.all(list().map(probe));
 
 export class Down extends Error{constructor(){super('Żaden serwer nie odpowiada.');this.down=true}}
