@@ -23,11 +23,35 @@ Potrzebujesz co najmniej jednego serwera z domeną i HTTPS. Bez niego zaproszeni
 curl -fsSL https://github.com/krzysztofchojka/junk-cloud/releases/latest/download/get.sh | sudo sh
 ```
 
-W kreatorze wybiera **Udostępnij dysk znajomemu**, wkleja zaproszenie, wskazuje folder i podaje limit miejsca. Folder musi należeć do usługi: `sudo chown junkcloud: /mnt/dysk`, a w `/home` nie zadziała. Na routerze nic nie ustawia, bo program sam łączy się na zewnątrz przez port 443. Publiczny adres IP niczego nie zmienia.
+W kreatorze wybiera **Udostępnij dysk znajomemu**, wkleja zaproszenie, wskazuje folder i podaje limit miejsca. Folder musi należeć do usługi: `sudo chown junkcloud: /mnt/dysk` (exFAT i NTFS: [patrz niżej](#dysk-usb-z-exfat-lub-ntfs)). Na routerze nic nie ustawia, bo program sam łączy się na zewnątrz przez port 443. Publiczny adres IP niczego nie zmienia.
 
 Na Macu komenda jest bez `sudo`, a skarbiec działa, dopóki otwarte jest okno terminala.
 
 Panel skarbca jest na tym komputerze pod `http://127.0.0.1:7772`. Zapomniane hasło: zatrzymaj usługę i uruchom `junk-cloud passwd` jako użytkownik `junkcloud`.
+
+### Kolejne dyski
+
+Panel skarbca → **Dodaj dysk**: nazwa, folder i limit miejsca. Nowe zaproszenie nie jest potrzebne, bo sieć zna już ten komputer. Dysk od razu pojawia się u Ciebie jako „nazwa skarbca: nazwa dysku”, a jeśli skarbiec należy do konta znajomego, także na tym koncie. Dopóki nikt nie doda go do bucketu, nic na niego nie trafia.
+
+- Jeden skarbiec może mieć 8 dysków. Folder na dysku, który jest już udostępniony, zostanie odrzucony, bo awaria zabrałaby obie kopie.
+- Każdy dysk ma osobny limit i stan. Awaria jednego nie zatrzymuje pozostałych. Wyłączenie komputera zatrzymuje wszystkie, więc dwie kopie na jednym komputerze nie zastąpią kopii gdzie indziej.
+- **Wycofaj** usuwa pusty dysk od razu. Dysk z danymi przestaje przyjmować nowe, a Ty dostajesz wpis w dzienniku: usuń go z bucketów i poczekaj, aż dane się przeniosą.
+
+Wymaga wersji 1.1.0 u znajomego i na serwerach.
+
+### Dysk USB z exFAT lub NTFS
+
+Te systemy plików nie pamiętają właściciela, więc `chown` nic nie da. Prawa ustala się przy montowaniu. UUID dysku pokaże `lsblk -f`:
+
+```sh
+P=/mnt/backup; U=1234-ABCD; T=exfat      # folder, UUID i typ: exfat albo ntfs3
+sudo umount /dev/disk/by-uuid/$U 2>/dev/null
+sudo mkdir -p $P
+echo "UUID=$U $P $T uid=$(id -u junkcloud),gid=$(id -g),umask=0007,nofail 0 0" | sudo tee -a /etc/fstab
+sudo systemctl daemon-reload && sudo mount $P
+```
+
+Dysk montuje się wtedy sam po każdym starcie, a pisać mogą na nim junk-cloud i Ty. Jeśli ma służyć tylko do junk-cloud, lepszy jest ext4: exFAT nie ma dziennika i źle znosi zanik prądu.
 
 ### Aktualizacje
 

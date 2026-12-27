@@ -85,7 +85,7 @@ export function makeWizard({h,api,btn,field,inp,card,st,copy,toast,state,redraw,
  function diskStep(){const mine=state().providers.filter(p=>p.node===me().id&&p.type==='local');
   return[h('p',{},'Dyski sieciowe (FileJump, S3 i inne) są wspólne dla całej sieci i pobrały się same. Dodać trzeba tylko foldery i dyski podłączone do tego komputera.'),
    h('p',{},h('b',{},mine.length?'Lokalne dyski tego serwera: '+mine.map(p=>p.name).join(', '):'Ten serwer nie ma jeszcze lokalnych dysków.')),
-   h('p.hint',{},'Folder musi należeć do użytkownika usługi: ',h('span.mono',{},'sudo chown junkcloud: /mnt/macierz'),'. Folderów w /home program nie może zapisywać.'),
+   h('p.hint',{},'Folder musi należeć do użytkownika usługi: ',h('span.mono',{},'sudo chown junkcloud: /mnt/macierz'),' (dysk z exFAT lub NTFS: opcja uid przy montowaniu).'),
    btn('Dodaj folder lub dysk',()=>provForm(),mine.length?'':'.pri'),h('div',{style:'margin:14px 0'},provTable(false)),
    mine.length>0&&h('p.hint',{},'Dysk zacznie być używany, gdy dodasz go do bucketu: Buckety → Zmień.'),
    foot(!nat()||mine.length>0,'Pomiń')]}

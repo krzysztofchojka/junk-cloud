@@ -11,12 +11,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/hashicorp/yamux"
 
@@ -68,6 +70,19 @@ type GuestNet struct {
 	Name  string   `json:"name"`
 	Peers []Peer   `json:"peers"`
 	Gone  []string `json:"gone"` // odłączone serwery: gość przestaje im ufać
+}
+
+// DiskReq to prośba skarbca o jego własne dyski: add | leave | stay.
+type DiskReq struct {
+	Op   string `json:"op"`
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+}
+
+type DiskReply struct {
+	Error string `json:"error,omitempty"`
+	Name  string `json:"name,omitempty"` // pełna nazwa w sieci
+	Gone  bool   `json:"gone,omitempty"` // pusty dysk zniknął z sieci
 }
 
 type guestInvite struct {
@@ -251,7 +266,9 @@ func (c *Cluster) guestHandler(id string, x *guestConn) http.Handler {
 			return
 		}
 		if first {
-			go c.E.Wake(g.Provider)
+			for _, p := range c.guestDisks(id) {
+				go c.E.Wake(p.ID)
+			}
 		}
 		if q.Leaving != g.Leaving && c.calm(id) {
 			c.guestLeaving(g, q.Leaving)
@@ -260,7 +277,182 @@ func (c *Cluster) guestHandler(id string, x *guestConn) http.Handler {
 		n.Name = g.Name
 		json.NewEncoder(w).Encode(n)
 	})
+	m.HandleFunc("POST /disk", func(w http.ResponseWriter, r *http.Request) {
+		var q DiskReq
+		if json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&q) != nil {
+			http.Error(w, "złe dane", 400)
+			return
+		}
+		a, err := c.guestDisk(id, q)
+		if err != nil {
+			log.Printf("dysk skarbca: %v", err)
+			a.Error = "serwer nie zapisał zmiany, spróbuj ponownie"
+		}
+		json.NewEncoder(w).Encode(a)
+	})
 	return m
+}
+
+const maxGuestDisks = 8
+
+// guestDisks to dyski leżące na komputerze gościa.
+func (c *Cluster) guestDisks(id string) (o []store.Provider) {
+	ps, _ := store.All[store.Provider](c.S, store.KProvider)
+	for _, p := range ps {
+		if p.Type == GuestType && p.Node == id {
+			o = append(o, p)
+		}
+	}
+	return o
+}
+
+// guestDisk dodaje i wycofuje dyski gościa bez zaproszenia: jego klucz jest już
+// znany, a nowy dysk i tak nic nie znaczy, dopóki ktoś nie doda go do bucketu.
+// Odpowiedzi nie mogą zdradzać nazw ani niczego o cudzych dyskach.
+func (c *Cluster) guestDisk(id string, q DiskReq) (a DiskReply, err error) {
+	c.pullMu.Lock()
+	defer c.pullMu.Unlock()
+	var g store.Guest
+	if err := c.S.Get(store.KGuest, id, &g); err != nil || g.Revoked {
+		return DiskReply{Error: "ten skarbiec jest odłączony"}, nil
+	}
+	if b, err := hex.DecodeString(q.ID); err != nil || len(b) != 16 || q.ID != strings.ToLower(q.ID) {
+		return DiskReply{Error: "złe dane"}, nil
+	}
+	var p store.Provider
+	known := c.S.Get(store.KProvider, q.ID, &p) == nil
+	if known && (p.Type != GuestType || p.Node != id) {
+		return DiskReply{Error: "złe dane"}, nil
+	}
+	slow := DiskReply{Error: "za dużo zmian naraz, spróbuj za kilka sekund"}
+	switch q.Op {
+	case "add":
+		if known { // powtórka po zerwanym połączeniu
+			return DiskReply{Name: p.Name}, nil
+		}
+		n := strings.TrimSpace(q.Name)
+		if n == "" || len([]rune(n)) > 30 || strings.ContainsFunc(n, unicode.IsControl) {
+			return DiskReply{Error: "nazwa dysku: od 1 do 30 znaków"}, nil
+		}
+		mine := c.guestDisks(id)
+		if len(mine) >= maxGuestDisks {
+			return DiskReply{Error: fmt.Sprintf("jeden skarbiec może mieć najwyżej %d dysków", maxGuestDisks)}, nil
+		}
+		ps, err := store.All[store.Provider](c.S, store.KProvider)
+		if err != nil {
+			return a, err
+		}
+		us, err := store.All[store.User](c.S, store.KUser)
+		if err != nil {
+			return a, err
+		}
+		if !c.calm("disk/" + id) {
+			return slow, nil
+		}
+		base := g.Name + ": " + n
+		name := base
+		for i := 2; slices.ContainsFunc(slices.Collect(maps.Values(ps)), func(x store.Provider) bool { return x.Name == name }); i++ {
+			name = fmt.Sprintf("%s (%d)", base, i)
+		}
+		p = store.Provider{ID: q.ID, Name: name, Type: GuestType, Node: id, Params: map[string]string{}}
+		if g.Leaving {
+			p.State = "readonly"
+		}
+		ws := []store.Write{{Kind: store.KProvider, Key: p.ID, Doc: p}}
+		// Kto ma ten skarbiec jako swój, od razu korzysta też z nowego dysku.
+		for _, u := range us {
+			if u.Role == store.Friend && slices.ContainsFunc(mine, func(m store.Provider) bool { x, _ := u.Grant(m.ID); return x.Own }) {
+				u.Grants = append(slices.Clone(u.Grants), store.Grant{Provider: p.ID, Own: true})
+				ws = append(ws, store.Write{Kind: store.KUser, Key: u.Name, Doc: u})
+			}
+		}
+		if err := c.S.Put(ws...); err != nil {
+			return a, err
+		}
+		c.S.Event("info", "skarbiec", "%s dodał dysk %s", g.Name, name)
+		return DiskReply{Name: name}, nil
+	case "leave":
+		if !known { // usunięty wcześniej przez właściciela sieci
+			return DiskReply{Gone: true}, nil
+		}
+		if len(c.guestDisks(id)) < 2 {
+			return DiskReply{Error: "to ostatni dysk w sieci, użyj „Chcę zakończyć”"}, nil
+		}
+		busy, err := c.diskUsed(p)
+		if err != nil {
+			return a, err
+		}
+		if busy && p.State != "" {
+			return DiskReply{Name: p.Name}, nil
+		}
+		if !c.calm("disk/" + id) {
+			return slow, nil
+		}
+		if busy {
+			p.State = "readonly"
+			if err := c.S.Put(store.Write{Kind: store.KProvider, Key: p.ID, Doc: p}); err != nil {
+				return a, err
+			}
+			c.S.Event("error", "skarbiec", "znajomy wycofuje dysk %s: usuń go z bucketów, a dane przeniosą się na inne", p.Name)
+			return DiskReply{Name: p.Name}, nil
+		}
+		ws := []store.Write{{Kind: store.KProvider, Key: p.ID}}
+		if w, ok := c.NextDisk(g, p.ID); ok {
+			ws = append(ws, w)
+		}
+		if err := c.S.Put(ws...); err != nil {
+			return a, err
+		}
+		c.S.Event("info", "skarbiec", "znajomy wycofał pusty dysk %s", p.Name)
+		return DiskReply{Gone: true}, nil
+	case "stay":
+		if !known {
+			return DiskReply{Error: "właściciel sieci usunął już ten dysk"}, nil
+		}
+		if p.State == "readonly" && !g.Leaving {
+			if !c.calm("disk/" + id) {
+				return slow, nil
+			}
+			p.State = ""
+			if err := c.S.Put(store.Write{Kind: store.KProvider, Key: p.ID, Doc: p}); err != nil {
+				return a, err
+			}
+			c.S.Event("info", "skarbiec", "dysk %s jednak zostaje", p.Name)
+		}
+		return DiskReply{Name: p.Name}, nil
+	}
+	return DiskReply{Error: "złe dane"}, nil
+}
+
+// NextDisk: gdy znika główny dysk gościa, jego miejsce zajmuje inny. ok = false,
+// gdy nie ma czego zmieniać.
+func (c *Cluster) NextDisk(g store.Guest, gone string) (w store.Write, ok bool) {
+	if g.Provider != gone {
+		return w, false
+	}
+	for _, p := range c.guestDisks(g.ID) {
+		if p.ID != gone {
+			g.Provider = p.ID
+			return store.Write{Kind: store.KGuest, Key: g.ID, Doc: g}, true
+		}
+	}
+	return w, false
+}
+
+func (c *Cluster) diskUsed(p store.Provider) (bool, error) {
+	bs, err := store.All[store.Bucket](c.S, store.KBucket)
+	if err != nil {
+		return false, err
+	}
+	for _, b := range bs {
+		for _, s := range b.Mirror {
+			if slices.Contains(s, p.ID) {
+				return true, nil
+			}
+		}
+	}
+	n, err := c.S.StoredOn(p.ID)
+	return n.N > 0 && p.State != "dead", err
 }
 
 // calm: ciągłe przełączanie zamiaru odejścia nie zaleje bazy i dziennika.
@@ -285,8 +477,10 @@ func (c *Cluster) guestLeaving(g store.Guest, on bool) {
 	defer c.pullMu.Unlock()
 	g.Leaving = on
 	ws := []store.Write{{Kind: store.KGuest, Key: g.ID, Doc: g}}
-	var p store.Provider
-	if c.S.Get(store.KProvider, g.Provider, &p) == nil && p.State != "dead" {
+	for _, p := range c.guestDisks(g.ID) {
+		if p.State == "dead" {
+			continue
+		}
 		if p.State = ""; on {
 			p.State = "readonly"
 		}
@@ -296,7 +490,7 @@ func (c *Cluster) guestLeaving(g store.Guest, on bool) {
 		return
 	}
 	if on {
-		c.S.Event("error", "skarbiec", "%s chce zakończyć współpracę: usuń ten dysk z bucketów, a dane przeniosą się na inne", g.Name)
+		c.S.Event("error", "skarbiec", "%s chce zakończyć współpracę: usuń jego dyski z bucketów, a dane przeniosą się na inne", g.Name)
 	} else {
 		c.S.Event("info", "skarbiec", "%s jednak zostaje", g.Name)
 	}
@@ -434,7 +628,42 @@ type Guest struct {
 
 	mu  sync.Mutex
 	on  map[string]time.Time
+	ses map[string]*sess
 	err map[string]string
+}
+
+// AskDisk pyta pierwszy serwer, który odpowie. Powtórka na innym jest bezpieczna.
+func (g *Guest) AskDisk(ctx context.Context, q DiskReq) (a DiskReply, err error) {
+	g.mu.Lock()
+	l := slices.Collect(maps.Values(g.ses))
+	g.mu.Unlock()
+	err = errors.New("brak połączenia z siecią, spróbuj za chwilę")
+	b, _ := json.Marshal(q)
+	for _, s := range l {
+		x, f := context.WithTimeout(ctx, 15*time.Second)
+		var rs *http.Response
+		rq, _ := http.NewRequestWithContext(x, "POST", "http://node/disk", strings.NewReader(string(b)))
+		if rs, err = s.hc.Do(rq); err == nil {
+			switch rs.StatusCode {
+			case 200:
+				a = DiskReply{}
+				err = json.NewDecoder(io.LimitReader(rs.Body, 64<<10)).Decode(&a)
+			case 404:
+				err = errors.New("serwer sieci ma starszą wersję programu; poproś właściciela o aktualizację")
+			default:
+				err = fmt.Errorf("serwer sieci odpowiedział HTTP %d", rs.StatusCode)
+			}
+			rs.Body.Close()
+		}
+		f()
+		if err == nil {
+			if a.Error != "" {
+				return a, errors.New(a.Error)
+			}
+			return a, nil
+		}
+	}
+	return a, err
 }
 
 // GuestLink to stan połączenia z jednym serwerem.
@@ -459,7 +688,7 @@ func (g *Guest) Links() (o []GuestLink) {
 
 func (g *Guest) Run(ctx context.Context) {
 	g.mu.Lock()
-	g.on, g.err = map[string]time.Time{}, map[string]string{}
+	g.on, g.err, g.ses = map[string]time.Time{}, map[string]string{}, map[string]*sess{}
 	g.mu.Unlock()
 	busy := map[string]context.CancelFunc{}
 	done := make(chan string)
@@ -476,6 +705,7 @@ func (g *Guest) Run(ctx context.Context) {
 					stop()
 					g.mu.Lock()
 					delete(g.on, p.FP)
+					delete(g.ses, p.FP)
 					if g.err[p.FP] = "połączenie zerwane"; err != nil {
 						g.err[p.FP] = err.Error()
 					}
@@ -563,6 +793,7 @@ func (g *Guest) greet(ctx context.Context, s *sess, p Peer) error {
 	if _, ok := g.on[p.FP]; !ok {
 		g.on[p.FP] = time.Now()
 	}
+	g.ses[p.FP] = s
 	g.mu.Unlock()
 	g.OnNet(p.FP, n)
 	return nil

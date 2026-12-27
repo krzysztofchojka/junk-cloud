@@ -89,13 +89,48 @@ func Guest(v *vault.Vault) http.Handler {
 	do("GET /api/vault", false, func(http.ResponseWriter, *http.Request, json.RawMessage) (any, error) { return v.View(), nil })
 	do("POST /api/vault/set", false, func(_ http.ResponseWriter, _ *http.Request, b json.RawMessage) (any, error) {
 		var in struct {
-			Quota, Rate int64
-			Paused      bool
+			Rate   int64
+			Paused bool
 		}
 		if json.Unmarshal(b, &in) != nil {
 			return nil, bad("Nieprawidłowe dane.")
 		}
-		return nil, v.Configure(in.Quota, in.Rate, in.Paused)
+		return nil, v.Configure(in.Rate, in.Paused)
+	})
+	do("POST /api/vault/quota", false, func(_ http.ResponseWriter, _ *http.Request, b json.RawMessage) (any, error) {
+		var in struct {
+			ID    string
+			Quota int64
+		}
+		if json.Unmarshal(b, &in) != nil {
+			return nil, bad("Nieprawidłowe dane.")
+		}
+		return nil, v.SetQuota(in.ID, in.Quota)
+	})
+	do("POST /api/vault/disk", false, func(_ http.ResponseWriter, r *http.Request, b json.RawMessage) (any, error) {
+		var in struct {
+			Name, Path string
+			Quota      int64
+		}
+		if json.Unmarshal(b, &in) != nil {
+			return nil, bad("Nieprawidłowe dane.")
+		}
+		c, f := context.WithTimeout(r.Context(), 40*time.Second)
+		defer f()
+		return nil, v.AddDisk(c, in.Name, in.Path, in.Quota)
+	})
+	do("POST /api/vault/disk/leave", false, func(_ http.ResponseWriter, r *http.Request, b json.RawMessage) (any, error) {
+		var in struct {
+			ID string
+			On bool
+		}
+		if json.Unmarshal(b, &in) != nil {
+			return nil, bad("Nieprawidłowe dane.")
+		}
+		c, f := context.WithTimeout(r.Context(), 40*time.Second)
+		defer f()
+		gone, err := v.LeaveDisk(c, in.ID, in.On)
+		return req{"gone": gone}, err
 	})
 	do("POST /api/vault/leave", false, func(_ http.ResponseWriter, _ *http.Request, b json.RawMessage) (any, error) {
 		var in struct{ On bool }

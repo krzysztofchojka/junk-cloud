@@ -435,3 +435,23 @@ func TestSlowRequestCannotUndoBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Usunięcie jednego z dysków znajomego zostawia resztę, ostatniego odłącza skarbiec.
+func TestDeleteGuestDisk(t *testing.T) {
+	r := newFriendRig(t)
+	gid, two := strings.Repeat("a", 32), crypt.ID()
+	r.p.S.Put(store.Write{Kind: store.KGuest, Key: gid, Doc: store.Guest{ID: gid, Name: "jego", Provider: r.d["jego"]}},
+		store.Write{Kind: store.KProvider, Key: two, Doc: store.Provider{ID: two, Name: "jego: backup", Type: cluster.GuestType, Node: gid, Params: map[string]string{}}})
+	for _, x := range []struct {
+		del, main string
+		revoked   bool
+	}{{r.d["jego"], two, false}, {two, two, true}} {
+		if err := r.p.deleteProvider(x.del); err != nil {
+			t.Fatal(err)
+		}
+		var g store.Guest
+		if r.p.S.Get(store.KGuest, gid, &g); g.Provider != x.main || g.Revoked != x.revoked {
+			t.Fatalf("%+v", g)
+		}
+	}
+}

@@ -155,10 +155,10 @@ func TestVault(t *testing.T) {
 		_, err := drv.Put(ctx, "test/duzy", n, func() (io.ReadCloser, error) { return io.NopCloser(io.LimitReader(zero{}, n)), nil })
 		return err
 	}
-	if err := v.Configure(100, 0, false); err == nil {
+	if err := v.SetQuota(r.Provider, 100); err == nil {
 		t.Fatal("limit 100 bajtów")
 	}
-	v.change(func(s *Settings) { s.Quota = v.used + 1000 })
+	v.change(func(s *Settings) { s.Quota = v.drives[0].used + 1000 })
 	if err := big(5000); err != provider.ErrFull {
 		t.Fatal("ponad limit:", err)
 	}
@@ -172,11 +172,12 @@ func TestVault(t *testing.T) {
 	if v.View().Used != sum {
 		t.Fatal("licznik miejsca się rozjechał:", v.View().Used, sum)
 	}
-	v.Configure(2<<30, 0, true)
+	v.SetQuota(r.Provider, 2<<30)
+	v.Configure(0, true)
 	if _, err := drv.Ping(ctx); err == nil {
 		t.Fatal("wstrzymany odpowiada")
 	}
-	v.Configure(2<<30, 0, false)
+	v.Configure(0, false)
 	v.Leave(true)
 	wait(t, "odejście", func() bool { s.Get(store.KProvider, r.Provider, &p); return p.State == "readonly" })
 	v.Leave(false)
@@ -222,7 +223,7 @@ func TestDiskFence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v.counted = true
+	v.drives[0].counted = true
 	do := func(op, blob string) int {
 		r := httptest.NewRequest("POST", "/p/"+prov+"/"+op+"?off=0&n=100&blob="+blob, strings.NewReader("abc"))
 		w := httptest.NewRecorder()
@@ -264,7 +265,7 @@ func TestReadOnlyDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v.counted = true
+	v.drives[0].counted = true
 	do := func(op string) (int, string) {
 		w := httptest.NewRecorder()
 		v.ServeHTTP(w, httptest.NewRequest("POST", "/p/"+prov+"/"+op+"?blob=data/aa/x", strings.NewReader("abc")))
@@ -281,12 +282,12 @@ func TestReadOnlyDisk(t *testing.T) {
 			t.Fatal(op, c, b)
 		}
 	}
-	if !strings.Contains(v.View().Error, "chown") {
-		t.Fatal(v.View().Error)
+	if !strings.Contains(v.View().Disks[0].Error, "chown") {
+		t.Fatal(v.View().Disks[0].Error)
 	}
 	os.Chmod(root, 0o700)
-	if c, b := do("ping"); c != 200 || v.View().Error != "" {
-		t.Fatal(c, b, v.View().Error)
+	if c, b := do("ping"); c != 200 || v.View().Disks[0].Error != "" {
+		t.Fatal(c, b, v.View().Disks[0].Error)
 	}
 	if c, b := do("put"); c != 200 || v.View().Files != 1 {
 		t.Fatal(c, b)

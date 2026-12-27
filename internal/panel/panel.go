@@ -1038,13 +1038,24 @@ func (p *Panel) deleteProvider(id string) error {
 	}
 	p.S.Event("warn", x.Name, "usunięto providera")
 	var g store.Guest
+	ws := []store.Write{{Kind: store.KProvider, Key: id}}
 	if x.Type == cluster.GuestType && p.S.Get(store.KGuest, x.Node, &g) == nil && !g.Revoked {
-		g.Revoked = true
-		if err := p.S.Put(store.Write{Kind: store.KGuest, Key: g.ID, Doc: g}); err != nil {
+		ps, err := store.All[store.Provider](p.S, store.KProvider)
+		if err != nil {
 			return err
 		}
+		more := false // inne dyski tego komputera działają dalej
+		for _, o := range ps {
+			more = more || o.ID != id && o.Type == cluster.GuestType && o.Node == g.ID
+		}
+		if w, ok := p.C.NextDisk(g, id); ok {
+			ws = append(ws, w)
+		} else if !more {
+			g.Revoked = true
+			ws = append(ws, store.Write{Kind: store.KGuest, Key: g.ID, Doc: g})
+		}
 	}
-	return p.S.Put(store.Write{Kind: store.KProvider, Key: id})
+	return p.S.Put(ws...)
 }
 
 type bucketIn struct {

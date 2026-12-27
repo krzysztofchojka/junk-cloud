@@ -6,7 +6,7 @@
 
 ![Pulpit](docs/img/pulpit.png)
 
-> Wersja 1.0.1. Jedyną kopię ważnych danych trzymaj także poza junk-cloud, jak przy każdym dysku.
+> Wersja 1.1.0. Jedyną kopię ważnych danych trzymaj także poza junk-cloud, jak przy każdym dysku.
 
 ## Co potrafi
 
@@ -50,7 +50,7 @@ Bez przeglądarki: `sudo ./install.sh init NAZWA` (pierwszy serwer, wypisze has�
 | Baza, klucze, cache | `/var/lib/junk-cloud` |
 | Log | `journalctl -u junk-cloud` |
 
-Usługa działa jako użytkownik `junkcloud`, więc folder dodawany jako dysk musi do niego należeć: `chown junkcloud: /mnt/macierz`. Folderów w `/home` nie może zapisywać.
+Usługa działa jako użytkownik `junkcloud`, więc folder dodawany jako dysk musi do niego należeć: `chown junkcloud: /mnt/macierz`. Dysk z exFAT lub NTFS nie pamięta właściciela: [ustaw go przy montowaniu](docs/znajomi.md#dysk-usb-z-exfat-lub-ntfs).
 
 ## Pierwsze kroki
 

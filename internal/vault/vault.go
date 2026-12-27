@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,7 +42,49 @@ type Settings struct {
 	// Manual: znajomy sam aktualizuje program, właściciel sieci nie może.
 	Manual bool           `json:"manual,omitempty"`
 	Peers  []cluster.Peer `json:"peers"`
-	User   store.User     `json:"user"` // hasło lokalnego panelu
+	User   store.User     `json:"user"`            // hasło lokalnego panelu
+	More   []Disk         `json:"disks,omitempty"` // kolejne dyski; pierwszy opisują Provider, Path i Quota
+}
+
+// Disk to jeden dysk (folder) oddany sieci.
+type Disk struct {
+	Provider string `json:"provider"`
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	Quota    int64  `json:"quota"`
+	Leaving  bool   `json:"leaving,omitempty"` // wycofywany
+}
+
+func (s Settings) disks() []Disk {
+	return append([]Disk{{Provider: s.Provider, Name: s.Name, Path: s.Path, Quota: s.Quota}}, s.More...)
+}
+
+func (s Settings) disk(id string) (Disk, bool) {
+	for _, d := range s.disks() {
+		if d.Provider == id {
+			return d, true
+		}
+	}
+	return Disk{}, false
+}
+
+// drive to stan jednego dysku w czasie pracy; pilnuje go Vault.mu.
+type drive struct {
+	id      string
+	path    string
+	disk    provider.Driver
+	used    int64
+	files   int64
+	counted bool
+	lastErr string
+	broken  bool      // ostatni zapis się nie udał albo nie było jeszcze żadnego
+	asked   time.Time // od kiedy panel czeka na odpowiedź dysku
+	usage   provider.Usage
+}
+
+func newDrive(d Disk) (*drive, error) {
+	l, err := provider.Local(d.Provider, d.Path, Root(d.Provider))
+	return &drive{id: d.Provider, path: d.Path, disk: l, broken: true}, err
 }
 
 // Day to ruch jednego dnia: In = przyjęte, Out = oddane.
@@ -65,12 +109,7 @@ type Vault struct {
 	mu      sync.Mutex
 	set     Settings
 	st      stats
-	disk    provider.Driver
-	used    int64
-	files   int64
-	counted bool
-	lastErr string
-	broken  bool      // ostatni zapis się nie udał albo nie było jeszcze żadnego
+	drives  []*drive
 	last    time.Time // ostatnia operacja
 	speed   [2]meter
 	bps     *rate.Limiter
@@ -79,6 +118,7 @@ type Vault struct {
 	dirty   bool
 	up      *update.Target
 	healthy sync.Once
+	disks   sync.Mutex // jedna zmiana listy dysków naraz
 }
 
 // Root to podfolder w wybranym folderze. Osobny dla każdego dysku sieci, żeby
@@ -115,9 +155,32 @@ func prepare(s Settings) error {
 	}
 	err := provider.InitLocal(s.Provider, s.Path, Root(s.Provider))
 	if errors.Is(err, fs.ErrPermission) {
-		return errors.New("program nie może pisać w " + s.Path + ". Na Linuksie wykonaj: sudo chown junkcloud: " + s.Path)
+		return errors.New(noWrite(s.Path))
 	}
 	return err
+}
+
+// noWrite podpowiada naprawę pasującą do systemu plików: exFAT, FAT i NTFS nie
+// pamiętają właściciela, więc chown nic tam nie da.
+func noWrite(path string) string {
+	m := "program nie może pisać w " + path + ". "
+	if ownerless(path) {
+		return m + fmt.Sprintf("Ten dysk ma exFAT, FAT albo NTFS, więc prawa ustala się przy montowaniu: dodaj w /etc/fstab opcje uid=%d,gid=%d,umask=0007 i zamontuj go ponownie. Gotowe polecenia są w instrukcji (docs/znajomi.md, Dysk USB).", os.Getuid(), os.Getgid())
+	}
+	return m + "Na Linuksie wykonaj: sudo chown junkcloud: " + path
+}
+
+// device rozpoznaje dysk, na którym leży folder. Zmienna, bo testy mają tylko jeden.
+var device = func(path string) (uint64, error) {
+	i, err := os.Stat(path)
+	if err != nil {
+		return 0, err
+	}
+	s, ok := i.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, errors.New("nieznany dysk")
+	}
+	return uint64(s.Dev), nil
 }
 
 // CheckPath sprawdza folder przed zużyciem jednorazowego zaproszenia.
@@ -133,7 +196,7 @@ func CheckPath(path string, quota int64) error {
 		return errors.New("folder " + path + " nie istnieje")
 	}
 	if err != nil {
-		return errors.New("program nie może pisać w " + path + ". Na Linuksie wykonaj: sudo chown junkcloud: " + path)
+		return errors.New(noWrite(path))
 	}
 	f.Close()
 	return os.Remove(f.Name())
@@ -144,7 +207,7 @@ func Open(dir string, id *cluster.Identity, version string) (*Vault, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &Vault{Version: version, dir: dir, started: time.Now(), broken: true}
+	v := &Vault{Version: version, dir: dir, started: time.Now()}
 	if err := json.Unmarshal(b, &v.set); err != nil {
 		return nil, err
 	}
@@ -157,8 +220,12 @@ func Open(dir string, id *cluster.Identity, version string) (*Vault, error) {
 	if v.st.Since == 0 {
 		v.st.Since = time.Now().UnixMilli()
 	}
-	if v.disk, err = provider.Local(v.set.Provider, v.set.Path, Root(v.set.Provider)); err != nil {
-		return nil, err
+	for _, d := range v.set.disks() {
+		x, err := newDrive(d)
+		if err != nil {
+			return nil, err
+		}
+		v.drives = append(v.drives, x)
 	}
 	v.limit()
 	v.guest = &cluster.Guest{ID: id, Disk: v,
@@ -185,6 +252,7 @@ func (v *Vault) change(f func(*Settings)) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	n := v.set
+	n.More = slices.Clone(n.More)
 	f(&n)
 	if err := save(filepath.Join(v.dir, "guest.json"), n); err != nil {
 		return err
@@ -229,23 +297,29 @@ func (v *Vault) onNet(from string, n cluster.GuestNet) {
 // Rejoin przyjmuje nowe zaproszenie, gdy sieć zmieniła serwery albo ten
 // komputer był odłączony. Zwykle dysk i dane zostają te same.
 func (v *Vault) Rejoin(ctx context.Context, tok string) error {
+	v.disks.Lock()
+	defer v.disks.Unlock()
 	r, err := cluster.JoinGuest(ctx, v.guest.ID, tok)
 	if err != nil {
 		return err
 	}
 	s := v.settings()
-	fresh := r.Provider != s.Provider
-	s.Provider, s.Name, s.Peers, s.Leaving = r.Provider, r.Name, r.Peers, false
-	if err := prepare(s); err != nil {
-		return err
+	_, known := s.disk(r.Provider)
+	if known { // główny w sieci może być inny niż tutaj
+		r.Provider = s.Provider
 	}
-	if fresh {
-		d, err := provider.Local(s.Provider, s.Path, Root(s.Provider))
+	s.Provider, s.Name, s.Peers, s.Leaving = r.Provider, r.Name, r.Peers, false
+	if !known {
+		if err := prepare(s); err != nil {
+			return err
+		}
+		d, err := newDrive(s.disks()[0])
 		if err != nil {
 			return err
 		}
+		d.counted = true
 		v.mu.Lock()
-		v.disk, v.used, v.files = d, 0, 0
+		v.drives[0] = d
 		v.mu.Unlock()
 	}
 	return v.change(func(x *Settings) {
@@ -255,20 +329,20 @@ func (v *Vault) Rejoin(ctx context.Context, tok string) error {
 
 // Run liczy zajęte miejsce, a potem łączy się z siecią do końca ctx.
 func (v *Vault) Run(ctx context.Context) {
-	s := v.settings()
-	var n, b int64
-	filepath.WalkDir(filepath.Join(s.Path, Root(s.Provider)), func(_ string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && !strings.HasPrefix(d.Name(), ".") {
-			if i, err := d.Info(); err == nil {
-				n++
-				b += i.Size()
-			}
-		}
-		return ctx.Err()
-	})
 	v.mu.Lock()
-	v.files, v.used, v.counted = n, b, true
+	l := slices.Clone(v.drives)
 	v.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, d := range l {
+		wg.Go(func() { v.recount(ctx, d) })
+	}
+	all := make(chan struct{})
+	go func() { wg.Wait(); close(all) }()
+	select {
+	case <-all:
+	case <-ctx.Done():
+	case <-time.After(20 * time.Second): // zawieszony albo wielki dysk nie blokuje reszty
+	}
 	done := make(chan struct{})
 	go func() { defer close(done); v.guest.Run(ctx) }()
 	t := time.NewTicker(time.Minute)
@@ -283,6 +357,25 @@ func (v *Vault) Run(ctx context.Context) {
 			return
 		}
 	}
+}
+
+func (v *Vault) recount(ctx context.Context, d *drive) {
+	var n, b int64
+	filepath.WalkDir(filepath.Join(d.path, Root(d.id)), func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && !strings.HasPrefix(d.Name(), ".") {
+			if i, err := d.Info(); err == nil {
+				n++
+				b += i.Size()
+			}
+		}
+		return ctx.Err()
+	})
+	if ctx.Err() != nil {
+		return
+	}
+	v.mu.Lock()
+	d.files, d.used, d.counted = n, b, true
+	v.mu.Unlock()
 }
 
 func (v *Vault) saveStats() {
@@ -315,9 +408,15 @@ func (v *Vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	id, op, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/p/"), "/")
 	v.mu.Lock()
-	s, d, ready, bps := v.set, v.disk, v.counted, v.bps
+	s, ready, bps := v.set, false, v.bps
+	var x *drive
+	for _, o := range v.drives {
+		if o.id == id {
+			x, ready = o, o.counted
+		}
+	}
 	v.mu.Unlock()
-	if !strings.HasPrefix(r.URL.Path, "/p/") || id != s.Provider {
+	if !strings.HasPrefix(r.URL.Path, "/p/") || x == nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -329,6 +428,7 @@ func (v *Vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "skarbiec liczy pliki po starcie", http.StatusServiceUnavailable)
 		return
 	}
+	d := x.disk
 	q := r.URL.Query()
 	blob := q.Get("blob")
 	if op != "ping" && !blobName.MatchString(blob) {
@@ -339,7 +439,7 @@ func (v *Vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch op {
 	case "put":
-		err = v.put(ctx, d, s, blob, r, bps)
+		err = v.put(ctx, x, blob, r, bps)
 	case "get":
 		off, e1 := strconv.ParseInt(q.Get("off"), 10, 64)
 		n, e2 := strconv.ParseInt(q.Get("n"), 10, 64)
@@ -357,11 +457,11 @@ func (v *Vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "delete":
-		size := v.size(s, blob)
+		size := x.size(blob)
 		if err = d.Delete(ctx, blob, ""); err == nil {
 			v.mu.Lock()
-			v.used -= size
-			v.files--
+			x.used -= size
+			x.files--
 			v.mu.Unlock()
 		}
 	case "list":
@@ -373,15 +473,15 @@ func (v *Vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		var u provider.Usage
 		if u, err = d.Ping(ctx); err == nil {
-			err = v.probe(ctx, d)
+			err = v.probe(ctx, x)
 		}
 		if err == nil {
 			v.mu.Lock()
 			// Tyle, ile naprawdę da się jeszcze zapisać: limit albo wolne miejsce.
 			free := max(0, u.Limit-u.Used-1<<30)
-			u = provider.Usage{Used: v.used, Limit: min(s.Quota, v.used+free)}
+			u = provider.Usage{Used: x.used, Limit: min(v.quota(x), x.used+free)}
 			v.mu.Unlock()
-			v.fault(nil)
+			v.fault(x, nil)
 			json.NewEncoder(w).Encode(u)
 			return
 		}
@@ -397,7 +497,7 @@ func (v *Vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInsufficientStorage)
 	default:
 		if ctx.Err() == nil {
-			v.fault(err)
+			v.fault(x, err)
 		}
 		http.Error(w, reason(err), http.StatusBadGateway) // ścieżki zostają u znajomego
 	}
@@ -405,9 +505,9 @@ func (v *Vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // probe sprawdza zapis po starcie i po nieudanym zapisie. Dysk, który daje się
 // tylko czytać, ma być widoczny jako niedziałający, a nie raz tak, raz tak.
-func (v *Vault) probe(ctx context.Context, d provider.Driver) error {
+func (v *Vault) probe(ctx context.Context, x *drive) error {
 	v.mu.Lock()
-	need := v.broken
+	need, d := x.broken, x.disk
 	v.mu.Unlock()
 	if !need {
 		return nil
@@ -421,7 +521,7 @@ func (v *Vault) probe(ctx context.Context, d provider.Driver) error {
 		d.Delete(ctx, blob, "")
 	}
 	v.mu.Lock()
-	v.broken = false
+	x.broken = false
 	v.mu.Unlock()
 	return nil
 }
@@ -444,30 +544,36 @@ func reason(err error) string {
 	return "dysk znajomego nie działa; powód jest w jego panelu"
 }
 
-func (v *Vault) size(s Settings, blob string) int64 {
-	if st, err := os.Lstat(filepath.Join(s.Path, Root(s.Provider), blob)); err == nil && st.Mode().IsRegular() {
+// quota to limit dysku; wołać z v.mu. Dysk w trakcie dodawania ma jeszcze zero.
+func (v *Vault) quota(x *drive) int64 {
+	d, _ := v.set.disk(x.id)
+	return d.Quota
+}
+
+func (x *drive) size(blob string) int64 {
+	if st, err := os.Lstat(filepath.Join(x.path, Root(x.id), blob)); err == nil && st.Mode().IsRegular() {
 		return st.Size()
 	}
 	return 0
 }
 
-func (v *Vault) put(ctx context.Context, d provider.Driver, s Settings, blob string, r *http.Request, bps *rate.Limiter) error {
+func (v *Vault) put(ctx context.Context, x *drive, blob string, r *http.Request, bps *rate.Limiter) error {
 	n := r.ContentLength
 	if n < 0 || n > maxBlob || strings.Count(blob, "/") == 0 {
 		return errors.New("zły rozmiar albo nazwa")
 	}
 	v.mu.Lock()
-	if v.used+n > s.Quota {
+	if x.used+n > v.quota(x) {
 		v.mu.Unlock()
 		return provider.ErrFull
 	}
-	v.used += n // rezerwacja: równoległe zapisy nie przekroczą limitu
-	v.files++
+	x.used += n // rezerwacja: równoległe zapisy nie przekroczą limitu
+	x.files++
 	v.mu.Unlock()
-	path := filepath.Join(s.Path, Root(s.Provider), blob)
+	path := filepath.Join(x.path, Root(x.id), blob)
 	_, had := os.Lstat(path)
-	old := v.size(s, blob)
-	_, err := d.Put(ctx, blob, n, func() (io.ReadCloser, error) {
+	old := x.size(blob)
+	_, err := x.disk.Put(ctx, blob, n, func() (io.ReadCloser, error) {
 		return io.NopCloser(&flow{v: v, ctx: ctx, r: r.Body, dir: 0, bps: bps}), nil
 	})
 	v.mu.Lock()
@@ -475,35 +581,39 @@ func (v *Vault) put(ctx context.Context, d provider.Driver, s Settings, blob str
 	switch {
 	case err != nil:
 		if ctx.Err() == nil && !errors.Is(err, provider.ErrFull) && !errors.Is(err, io.ErrUnexpectedEOF) {
-			v.broken = true
+			x.broken = true
 		}
-		v.used -= n
-		v.files--
+		x.used -= n
+		x.files--
 	default:
 		if had == nil { // nadpisany
-			v.used -= old
-			v.files--
+			x.used -= old
+			x.files--
 		}
 		v.st.Writes++
 	}
 	return err
 }
 
-func (v *Vault) fault(err error) {
+func (v *Vault) fault(x *drive, err error) {
+	m := ""
+	switch {
+	case err == nil:
+	case errors.Is(err, syscall.EROFS):
+		m = err.Error() + " (system pozwala tylko na odczyt; sprawdź, jak dysk jest zamontowany)"
+	case errors.Is(err, fs.ErrPermission) && ownerless(x.path):
+		m = noWrite(x.path)
+	case errors.Is(err, fs.ErrPermission):
+		m = err.Error() + " (na Linuksie: sudo chown -R junkcloud: " + filepath.Join(x.path, "junk-cloud-skarbiec") + ")"
+	default:
+		m = err.Error()
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	old := v.lastErr
-	if v.lastErr = ""; err != nil {
-		v.lastErr = err.Error()
-		if errors.Is(err, syscall.EROFS) {
-			v.lastErr += " (system pozwala tylko na odczyt; sprawdź, jak dysk jest zamontowany)"
-		} else if errors.Is(err, fs.ErrPermission) {
-			v.lastErr += " (na Linuksie: sudo chown -R junkcloud: folder)"
-		}
+	if x.lastErr != m && m != "" {
+		log.Print("dysk: ", m)
 	}
-	if v.lastErr != old && v.lastErr != "" {
-		log.Print("dysk: ", v.lastErr)
-	}
+	x.lastErr = m
 }
 
 func (v *Vault) count(f func(*stats)) { v.mu.Lock(); f(&v.st); v.dirty = true; v.mu.Unlock() }
