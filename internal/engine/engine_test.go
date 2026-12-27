@@ -558,7 +558,7 @@ func TestPlaceAfterStop(t *testing.T) {
 
 func TestOrphansUseIndex(t *testing.T) {
 	r := newRig(t, 100<<20)
-	rows, err := r.e.S.DB.Query("EXPLAIN QUERY PLAN "+orphanSQL, store.KPlace, "n", 1)
+	rows, err := r.e.S.DB.Query("EXPLAIN QUERY PLAN "+orphanSQL, store.KPlace, "n", 1, "[]")
 	if err != nil {
 		t.Fatal(err)
 	}

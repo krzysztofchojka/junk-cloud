@@ -36,6 +36,8 @@ const s3 = new S3Client({
 
 Wysyłanie w częściach trzeba skończyć na tym samym serwerze, na którym się zaczęło.
 
+**`If-None-Match` i `If-Match` to nie blokada dla całej sieci.** Na jednym serwerze z kilku równoczesnych „utwórz, jeśli nie ma” udaje się dokładnie jedno. Dwa różne serwery mogą jednak przyjąć taki zapis oba, a zostanie późniejszy. Jeśli używasz tego jako blokady, kieruj wszystkie takie zapisy do jednego serwera albo trzymaj blokadę w bazie danych.
+
 ### SFTP, FTP i WebDAV
 
 Działają tylko dla bucketów, które administrator tak wystawił. Login to access key, hasło to secret key, a bucket jest folderem. FTP z internetu wymaga szyfrowania (FTPS, jawne TLS).

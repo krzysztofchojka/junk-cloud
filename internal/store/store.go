@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -76,6 +78,7 @@ type Store struct {
 	mu  sync.Mutex
 	hlc int64
 	seq int64
+	ok  bool // zegar zgadza się z resztą sieci, patrz Trust
 	// OnLocal i OnChange wołane po zatwierdzeniu; nie mogą blokować.
 	OnLocal  func([]Rec)
 	OnChange func([]Rec)
@@ -143,6 +146,111 @@ func (s *Store) tick() int64 {
 	return s.hlc
 }
 
+// MaxAhead: rekord dalej w przyszłości pochodzi z node'a z zepsutym zegarem.
+// Przyjęty przestawiłby czas w całej sieci. Więcej niż 5 minut różnicy zegarów,
+// przy której cluster wstrzymuje pobieranie, bo czas HLC przechodzi z node'a na node.
+const MaxAhead = 10 * time.Minute
+
+var ErrFuture = errors.New("zapis z przyszłości, zegar serwera jest zepsuty")
+
+func topHLC() int64 { return time.Now().Add(MaxAhead).UnixMilli() << 16 }
+
+// Future: czy rekord trzeba odrzucić. Własne wracają tylko po odtworzeniu bazy z kopii.
+func (s *Store) Future(r Rec) bool { return r.Node != s.Node && r.HLC > topHLC() }
+
+// limit to najwyższy wiarygodny czas. Bez potwierdzenia zegara nie ma go wcale:
+// po starcie z cofniętym zegarem cała baza wyglądałaby na zapisy z przyszłości.
+func (s *Store) limit() int64 {
+	if s.ok {
+		return topHLC()
+	}
+	return math.MaxInt64
+}
+
+// Trust przekazuje, czy zegar zgadza się z resztą sieci. Jeśli tak, a baza jest
+// w przyszłości (ten zegar był wcześniej zepsuty), własne wpisy z tego czasu
+// dostają bieżący, bo pozostali ich nie przyjęli. Zwraca ich liczbę.
+func (s *Store) Trust(ok bool) (int, error) {
+	s.mu.Lock()
+	s.ok = ok
+	top := s.limit()
+	if s.hlc <= top {
+		s.mu.Unlock()
+		return 0, nil
+	}
+	recs, err := s.restamp(top)
+	if err == nil && len(recs) > 0 && len(recs) <= 1000 && s.OnLocal != nil {
+		s.OnLocal(recs) // więcej pobiorą sami
+	}
+	s.mu.Unlock()
+	if err == nil && len(recs) > 0 && s.OnChange != nil {
+		s.OnChange(recs)
+	}
+	return len(recs), err
+}
+
+func (s *Store) restamp(top int64) ([]Rec, error) {
+	hlc, seq := s.hlc, s.seq
+	var recs []Rec
+	err := s.tx(func(t *sql.Tx) error {
+		if err := t.QueryRow(`SELECT COALESCE(MAX(hlc),0) FROM entities WHERE hlc<=?`, top).Scan(&s.hlc); err != nil {
+			return err
+		}
+		rows, err := t.Query(`SELECT kind,key,del,doc FROM entities WHERE node=? AND hlc>? ORDER BY hlc`, s.Node, top)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			r := Rec{Node: s.Node}
+			var doc []byte
+			if err := rows.Scan(&r.Kind, &r.Key, &r.Del, &doc); err != nil {
+				rows.Close()
+				return err
+			}
+			r.Doc = doc
+			recs = append(recs, r)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for i := range recs {
+			r := &recs[i]
+			if r.Kind == KVersion && !r.Del {
+				var v Version
+				if err := json.Unmarshal(r.Doc, &v); err != nil {
+					return err
+				}
+				if v.MTime > top { // według niego układają się wersje pliku
+					v.MTime = s.tick()
+					if r.Doc, err = json.Marshal(v); err != nil {
+						return err
+					}
+				}
+			}
+			s.seq++
+			r.Seq, r.HLC = s.seq, s.tick()
+			if err := apply(t, *r, top); err != nil {
+				return err
+			}
+		}
+		return setVec(t, s.Node, s.seq)
+	})
+	if err != nil {
+		s.hlc, s.seq = hlc, seq
+	}
+	return recs, err
+}
+
+// Seq to numer ostatniego własnego wpisu.
+func (s *Store) Seq() int64 { s.mu.Lock(); defer s.mu.Unlock(); return s.seq }
+
+// Have mówi, do którego numeru znamy dziennik danego autora.
+func (s *Store) Have(node string) (n int64) {
+	s.DB.QueryRow(`SELECT seq FROM vector WHERE node=?`, node).Scan(&n)
+	return
+}
+
 func HLCTime(h int64) time.Time { return time.UnixMilli(h >> 16) }
 
 // Put zapisuje zmiany jednym zatwierdzeniem i rozgłasza je.
@@ -175,7 +283,7 @@ func (s *Store) PutTx(pre func(*sql.Tx) error, ws ...Write) error {
 				}
 			}
 			for _, r := range recs {
-				if err := apply(t, r); err != nil {
+				if err := apply(t, r, s.limit()); err != nil {
 					return err
 				}
 			}
@@ -200,12 +308,13 @@ func setVec(t *sql.Tx, node string, seq int64) error {
 	return err
 }
 
-// apply wstawia rekord, jeśli jest nowszy, i odświeża tabele pochodne.
-func apply(t *sql.Tx, r Rec) error {
+// apply wstawia rekord, jeśli jest nowszy, i odświeża tabele pochodne. Wpis
+// sprzed top wygrywa z późniejszym od top, bo ten ma czas z zepsutego zegara.
+func apply(t *sql.Tx, r Rec, top int64) error {
 	res, err := t.Exec(`INSERT INTO entities(kind,key,node,seq,hlc,del,doc) VALUES(?,?,?,?,?,?,?)
 		ON CONFLICT(kind,key) DO UPDATE SET node=excluded.node,seq=excluded.seq,hlc=excluded.hlc,del=excluded.del,doc=excluded.doc
-		WHERE (excluded.hlc,excluded.node)>(entities.hlc,entities.node)`,
-		r.Kind, r.Key, r.Node, r.Seq, r.HLC, r.Del, []byte(r.Doc))
+		WHERE CASE WHEN (excluded.hlc>?8)=(entities.hlc>?8) THEN (excluded.hlc,excluded.node)>(entities.hlc,entities.node) ELSE entities.hlc>?8 END`,
+		r.Kind, r.Key, r.Node, r.Seq, r.HLC, r.Del, []byte(r.Doc), top)
 	if err != nil {
 		return err
 	}
@@ -318,7 +427,7 @@ func (s *Store) applyAll(t *sql.Tx, recs []Rec, vec map[string]int64) error {
 		if r.HLC > s.hlc {
 			s.hlc = r.HLC
 		}
-		if err := apply(t, r); err != nil {
+		if err := apply(t, r, s.limit()); err != nil {
 			return err
 		}
 	}
@@ -341,6 +450,9 @@ func (s *Store) applyAll(t *sql.Tx, recs []Rec, vec map[string]int64) error {
 func (s *Store) ApplyPush(recs []Rec) (ok, fresh bool, err error) {
 	if len(recs) == 0 {
 		return true, false, nil
+	}
+	if slices.ContainsFunc(recs, s.Future) {
+		return false, false, ErrFuture
 	}
 	s.mu.Lock()
 	node, first, last := recs[0].Node, recs[0].Seq, recs[len(recs)-1].Seq

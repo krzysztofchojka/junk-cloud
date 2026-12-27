@@ -22,6 +22,9 @@ import (
 	"junkcloud/internal/store"
 )
 
+// ackHeader: do którego numeru odbiorca ma już dziennik nadawcy.
+const ackHeader = "X-JC-Have"
+
 // handler obsługuje żądania uwierzytelnionego node'a.
 func (c *Cluster) handler(from string) http.Handler {
 	m := http.NewServeMux()
@@ -43,10 +46,16 @@ func (c *Cluster) handler(from string) http.Handler {
 			return
 		}
 		ok, fresh, err := c.S.ApplyPush(recs)
+		if errors.Is(err, store.ErrFuture) {
+			c.future(recs[0].Node)
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
 		if err != nil {
 			http.Error(w, err.Error(), 500)
 			return
 		}
+		w.Header().Set(ackHeader, strconv.FormatInt(c.S.Have(from), 10))
 		if fresh {
 			c.Broadcast(recs, from) // dla node'ów, których nadawca nie widzi
 		}

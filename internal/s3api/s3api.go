@@ -669,10 +669,34 @@ func (s *Server) precond(q *req) error {
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	if (inm != "" && err == nil && etagIn(inm, v.ETag)) || (im != "" && (err != nil || !etagIn(im, v.ETag))) {
+	if err != nil {
+		return match(inm, im, false, "")
+	}
+	return match(inm, im, true, v.ETag)
+}
+
+func match(inm, im string, exists bool, etag string) error {
+	if (inm != "" && exists && etagIn(inm, etag)) || (im != "" && (!exists || !etagIn(im, etag))) {
 		return &apiErr{412, "PreconditionFailed", "Warunek zapisu niespełniony"}
 	}
 	return nil
+}
+
+// cond powtarza warunek w transakcji zapisu, więc na jednym serwerze dwa
+// równoczesne zapisy nie przejdą oba. Inny serwer może jeszcze o pliku nie wiedzieć.
+func cond(q *req) func(*sql.Tx) error {
+	inm, im := q.r.Header.Get("If-None-Match"), q.r.Header.Get("If-Match")
+	if inm == "" && im == "" {
+		return nil
+	}
+	return func(t *sql.Tx) error {
+		var etag string
+		err := t.QueryRow(`SELECT etag FROM objects WHERE bucket=? AND key=? AND tomb=0`, q.bucket.Name, q.obj).Scan(&etag)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		return match(inm, im, err == nil, etag)
+	}
 }
 
 func (s *Server) check(q *req) func(*engine.Written) error {
@@ -707,7 +731,7 @@ func (s *Server) put(q *req) error {
 		return ae
 	}
 	ct, meta := headers(q.r.Header)
-	_, v, err := s.E.PutObject(engine.WithSize(q.r.Context(), bodySize(q.r)), q.bucket, q.obj, ct, meta, body, s.check(q))
+	_, v, err := s.E.PutObjectIf(engine.WithSize(q.r.Context(), bodySize(q.r)), q.bucket, q.obj, ct, meta, body, s.check(q), cond(q))
 	if err != nil {
 		return err
 	}
@@ -750,6 +774,7 @@ func (s *Server) copy(q *req, src string) error {
 		if _, err := s.E.Commit(&n, nil); err != nil {
 			return err
 		}
+		s.E.Confirm(q.r.Context(), b)
 	} else {
 		rd, err := s.E.Open(b, v, 0, v.Size)
 		if err != nil {
@@ -895,6 +920,7 @@ func (s *Server) putPart(q *req, src string) error {
 	if err != nil {
 		return err
 	}
+	defer s.E.Release(w.Chunks)
 	if src == "" {
 		if err := s.check(q)(w); err != nil {
 			s.E.Discard(w.Chunks)
@@ -1016,9 +1042,17 @@ func (s *Server) complete(q *req) error {
 		v.Chunks = append(v.Chunks, p.doc.Chunks...)
 	}
 	v.ETag = fmt.Sprintf("%x-%d", sum.Sum(nil), len(in.Part))
-	if _, err := s.E.Commit(v, drop(id)); err != nil {
+	if _, err := s.E.Commit(v, func(t *sql.Tx) error {
+		if c := cond(q); c != nil {
+			if err := c(t); err != nil {
+				return err
+			}
+		}
+		return drop(id)(t)
+	}); err != nil {
 		return err
 	}
+	s.E.Confirm(q.r.Context(), q.bucket)
 	return s.xml(q.w, struct {
 		XMLName                     xml.Name `xml:"http://s3.amazonaws.com/doc/2006-03-01/ CompleteMultipartUploadResult"`
 		Location, Bucket, Key, ETag string

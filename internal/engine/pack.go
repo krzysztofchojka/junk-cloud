@@ -252,18 +252,29 @@ func (e *Engine) repack() error {
 		var size int64
 		var old []string
 		for i, b := range blobs {
-			rows, err := e.S.DB.Query(`SELECT chunk,size FROM places WHERE provider=? AND `+blobOf+`=?`, p.ID, b)
+			rows, err := e.S.DB.Query(`SELECT chunk,size,EXISTS(SELECT 1 FROM chunks c WHERE c.chunk=places.chunk) FROM places WHERE provider=? AND `+blobOf+`=?`, p.ID, b)
 			if err != nil {
 				return err
 			}
+			var in []*packItem
+			var sum int64
+			all := true
 			for rows.Next() {
-				it := &packItem{done: make(chan error, 1)}
-				rows.Scan(&it.chunk, &it.size)
-				items = append(items, it)
-				size += it.size
+				it, known := &packItem{done: make(chan error, 1)}, false
+				rows.Scan(&it.chunk, &it.size, &known)
+				in = append(in, it)
+				sum += it.size
+				all = all && known
 			}
 			rows.Close()
-			old = append(old, b)
+			// Kawałek bez pliku może należeć do wysyłki trwającej na innym node.
+			// Przepisany stałby się nasz i sprzątanie uznałoby go za porzucony.
+			if all {
+				items, size, old = append(items, in...), size+sum, append(old, b)
+			}
+			if len(items) == 0 {
+				continue
+			}
 			if size >= packTarget || i == len(blobs)-1 {
 				e.sendPack(p, items)
 				if err := e.S.Tx(func(t *sql.Tx) error {

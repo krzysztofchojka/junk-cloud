@@ -28,6 +28,10 @@ type Peers interface {
 	// Settled: widać wszystkie node'y albo ich brak trwa już dłużej. Zapobiega
 	// podwójnej naprawie tuż po starcie lub chwilowym zerwaniu łącza.
 	Settled() bool
+	// ClockOK: zegar zgadza się z zegarami połączonych node'ów.
+	ClockOK() bool
+	// Confirm czeka chwilę, aż własne zmiany potwierdzi choć jeden inny node.
+	Confirm(ctx context.Context)
 }
 
 type noPeers struct{}
@@ -39,6 +43,8 @@ func (noPeers) FetchChunk(context.Context, string, int64) (io.ReadCloser, error)
 }
 func (noPeers) Refresh(context.Context) {}
 func (noPeers) Settled() bool           { return true }
+func (noPeers) ClockOK() bool           { return true }
+func (noPeers) Confirm(context.Context) {}
 
 type Engine struct {
 	S     *store.Store
@@ -60,6 +66,8 @@ type Engine struct {
 	scan     chan struct{}
 	friendMu sync.Mutex // sprawdzenie limitu i wpis do drafts naraz
 	draftMu  sync.Mutex
+	heldMu   sync.Mutex
+	held     map[string]struct{}   // kawałki zapisów, których nie zna jeszcze baza
 	rows     map[string]friendRows // pod draftMu
 	drafts   map[string]*draft     // kawałek → niedokończony zapis znajomego
 	placeEnd chan struct{}         // zamknięty, gdy placeLoop już nie odbiera
@@ -81,7 +89,7 @@ type Bucket struct {
 
 func New(s *store.Store, c *Cache, key []byte) *Engine {
 	return &Engine{S: s, Cache: c, Peers: noPeers{}, key: key, provs: map[string]*prov{}, buckets: map[string]*Bucket{},
-		fetches: map[string]*fetch{}, ups: map[string]*upload{}, pk: packer{open: map[string]*pack{}}, homes: homes{m: map[string]home{}}, drafts: map[string]*draft{}, placeCh: make(chan placeReq, 1024), placeEnd: make(chan struct{}), scan: make(chan struct{}, 1)}
+		fetches: map[string]*fetch{}, ups: map[string]*upload{}, pk: packer{open: map[string]*pack{}}, homes: homes{m: map[string]home{}}, held: map[string]struct{}{}, drafts: map[string]*draft{}, placeCh: make(chan placeReq, 1024), placeEnd: make(chan struct{}), scan: make(chan struct{}, 1)}
 }
 
 func (e *Engine) Seal(v any, aad string) []byte {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -250,7 +251,8 @@ func (e *Engine) gcLoop() {
 
 // GC usuwa stare wersje po karencji i zbędne kopie.
 func (e *Engine) GC(now time.Time) error {
-	if !e.Peers.Settled() {
+	// Przy rozjechanych zegarach nie wiadomo, co jest dość stare do usunięcia.
+	if !e.Peers.Settled() || !e.Peers.ClockOK() {
 		return nil
 	}
 	if e.Leader() {
@@ -407,11 +409,18 @@ next:
 // tysięcy kopii trwało bez końca i zajmowało cały rdzeń.
 const orphanSQL = `SELECT p.chunk,p.provider,p.doc FROM places p CROSS JOIN entities x ON x.key=p.chunk||'/'||p.provider
 	WHERE x.kind=? AND x.node=? AND x.del=0 AND x.hlc<? AND NOT EXISTS(SELECT 1 FROM chunks c WHERE c.chunk=p.chunk)
-	AND NOT EXISTS(SELECT 1 FROM parts q WHERE instr(q.doc,p.chunk)>0) LIMIT 2000`
+	AND NOT EXISTS(SELECT 1 FROM parts q WHERE instr(q.doc,p.chunk)>0)
+	AND p.chunk NOT IN (SELECT value FROM json_each(?)) LIMIT 2000`
 
 // orphans: kopie wysłane przez ten node dla zapisów, które nigdy nie powstały.
 func (e *Engine) orphans(now time.Time) error {
-	rows, err := e.S.DB.QueryContext(e.ctx, orphanSQL, store.KPlace, e.S.Node, now.Add(-24*time.Hour).UnixMilli()<<16)
+	// Lista trwających zapisów musi powstać przed zapytaniem: czego na niej nie
+	// ma, to jest już w bazie albo przepadło.
+	busy, err := json.Marshal(e.heldList())
+	if err != nil {
+		return err
+	}
+	rows, err := e.S.DB.QueryContext(e.ctx, orphanSQL, store.KPlace, e.S.Node, now.Add(-24*time.Hour).UnixMilli()<<16, string(busy))
 	if err != nil {
 		return err
 	}

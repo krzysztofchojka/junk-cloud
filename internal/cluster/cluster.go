@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +47,8 @@ type Cluster struct {
 	changed time.Time // ostatnia zmiana listy sąsiadów
 	pullMu  sync.Mutex
 	lastRef time.Time
+	acked   chan struct{}        // zamykany, gdy któryś node coś potwierdzi
+	warned  map[string]time.Time // kiedy ostatnio zgłoszono zapisy z przyszłości
 }
 
 // Updater przyjmuje podpisane paczki z nową wersją programu.
@@ -71,6 +74,7 @@ type hello struct {
 	Peers  []string         `json:"peers"`
 	Guests []string         `json:"guests,omitempty"` // skarbce połączone z tym node'em
 	Vec    map[string]int64 `json:"vec"`
+	Acks   bool             `json:"acks,omitempty"` // potwierdza przyjęte wpisy od razu
 }
 
 // sess to jedno połączenie; "ctl" niesie metadane, "data" treść plików.
@@ -90,11 +94,25 @@ type peer struct {
 	rtt   time.Duration
 	since time.Time
 	addr  string
+	clock clock
+	acked int64 // do którego numeru ma nasz dziennik
+	lag   bool  // nie zdążył potwierdzić; nie czekamy na niego, dopóki nie nadrobi
+	nudge bool  // trwa przypominanie, że ma pobrać zmiany
 }
+
+type clock int
+
+const (
+	unknown clock = iota
+	same
+	skewed
+)
+
+const maxSkew = 5 * time.Minute
 
 func (c *Cluster) Start(ctx context.Context, lns ...net.Listener) {
 	c.ctx = ctx
-	c.peers = map[string]*peer{}
+	c.peers, c.warned, c.acked = map[string]*peer{}, map[string]time.Time{}, make(chan struct{})
 	c.changed = time.Now()
 	for _, ln := range lns {
 		c.spawn(func() { c.listen(ln) })
@@ -178,6 +196,7 @@ func yconf() *yamux.Config {
 func (c *Cluster) dialLoop() {
 	for {
 		c.dropGuests()
+		c.checkClock()
 		for id, n := range c.nodes() {
 			if id == c.ID.ID {
 				continue
@@ -291,6 +310,7 @@ func (c *Cluster) detach(p *peer, s *sess) {
 	if len(p.sess) == 0 && c.peers[p.id] == p {
 		p.stop()
 		delete(c.peers, p.id)
+		c.wake()
 		c.changed = time.Now()
 		if c.ctx.Err() == nil {
 			go c.S.Event("warn", "sieć", "node %s rozłączony", c.nodeName(p.id))
@@ -471,7 +491,7 @@ func (c *Cluster) call(ctx context.Context, id, kind, method, path string, body 
 
 func (c *Cluster) me() hello {
 	v, _ := c.S.Vector()
-	return hello{ID: c.ID.ID, Name: c.myName(), Build: c.Build(), Seen: c.seen(), Time: time.Now().UnixMilli(), Peers: c.direct(), Guests: c.guestIDs(), Vec: v}
+	return hello{ID: c.ID.ID, Name: c.myName(), Build: c.Build(), Seen: c.seen(), Time: time.Now().UnixMilli(), Peers: c.direct(), Guests: c.guestIDs(), Vec: v, Acks: true}
 }
 
 // peerLoop: powitanie co 10 s, wyrównywanie baz i wypychanie zmian na żywo.
@@ -492,12 +512,25 @@ func (c *Cluster) peerLoop(ctx context.Context, p *peer) {
 		if err != nil {
 			return
 		}
+		skew := time.Since(time.UnixMilli(h.Time)).Abs()
 		c.mu.Lock()
-		p.hello, p.rtt = h, rtt
+		was := p.clock
+		p.hello, p.rtt, p.clock = h, rtt, same
+		if skew > maxSkew {
+			p.clock = skewed
+		}
+		now := p.clock
 		c.mu.Unlock()
-		if skew := time.Since(time.UnixMilli(h.Time)).Abs(); skew > 5*time.Minute {
-			c.S.Event("error", "sieć", "zegar node'a %s różni się o %s, synchronizacja wstrzymana", h.Name, skew.Round(time.Second))
+		c.ack(p, h.Vec[c.ID.ID])
+		c.checkClock()
+		if now == skewed {
+			if was != skewed {
+				c.S.Event("error", "sieć", "zegar node'a %s różni się o %s, synchronizacja wstrzymana", h.Name, skew.Round(time.Second))
+			}
 			return
+		}
+		if was == skewed {
+			c.S.Event("info", "sieć", "zegar node'a %s znów się zgadza", h.Name)
 		}
 		if first {
 			first = false
@@ -534,20 +567,148 @@ func (c *Cluster) peerLoop(ctx context.Context, p *peer) {
 					more = false
 				}
 			}
-			c.send(ctx, p.id, r)
+			c.send(ctx, p, r)
 			if next != nil {
-				c.send(ctx, p.id, next)
+				c.send(ctx, p, next)
 			}
 		}
 	}
 }
 
-func (c *Cluster) send(ctx context.Context, id string, r []store.Rec) {
+// checkClock porównuje zegar z zegarami sąsiadów i mówi o tym bazie.
+func (c *Cluster) checkClock() {
+	c.mu.Lock()
+	ok := len(c.peers) > 0
+	for _, p := range c.peers {
+		ok = ok && p.clock == same
+	}
+	c.mu.Unlock()
+	if n, err := c.S.Trust(ok); err != nil {
+		c.S.Event("error", "sieć", "poprawianie czasu zapisów: %v", err)
+	} else if n > 0 {
+		c.S.Event("warn", "sieć", "zegar był przestawiony w przyszłość: %d zapisów dostało bieżący czas", n)
+	}
+}
+
+// ClockOK: żaden sąsiad nie ma innego czasu.
+func (c *Cluster) ClockOK() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, p := range c.peers {
+		if p.clock == skewed {
+			return false
+		}
+	}
+	return true
+}
+
+// future zgłasza, najwyżej raz na godzinę, zapisy odrzucone z powodu zegara autora.
+func (c *Cluster) future(node string) {
+	c.mu.Lock()
+	quiet := time.Since(c.warned[node]) < time.Hour
+	if !quiet {
+		c.warned[node] = time.Now()
+	}
+	c.mu.Unlock()
+	if !quiet {
+		c.S.Event("error", "sieć", "zapisy node'a %s są z przyszłości, odrzucam: popraw tam zegar", c.nodeName(node))
+	}
+}
+
+func (c *Cluster) wake() { close(c.acked); c.acked = make(chan struct{}) }
+
+// ack odnotowuje, do którego numeru sąsiad ma nasz dziennik.
+func (c *Cluster) ack(p *peer, seq int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if seq > p.acked {
+		p.acked, p.lag = seq, false
+		c.wake()
+	}
+}
+
+const confirmWait = 3 * time.Second
+
+// Confirm czeka, aż dotychczasowe własne wpisy ma choć jeden inny node. Gdy
+// żaden nie odpowiada, nie blokuje zapisu: jeden działający serwer ma wystarczyć.
+func (c *Cluster) Confirm(ctx context.Context) {
+	seq := c.S.Seq()
+	end := time.NewTimer(confirmWait)
+	defer end.Stop()
+	for {
+		c.mu.Lock()
+		var on []*peer
+		for _, p := range c.peers {
+			if p.acked >= seq {
+				c.mu.Unlock()
+				return
+			}
+			if p.hello.Acks && p.clock == same && !p.lag {
+				on = append(on, p)
+			}
+		}
+		acked := c.acked
+		c.mu.Unlock()
+		if len(on) == 0 {
+			return
+		}
+		select {
+		case <-acked:
+		case <-ctx.Done():
+			return
+		case <-end.C:
+			c.mu.Lock()
+			for _, p := range on {
+				p.lag = true
+			}
+			c.mu.Unlock()
+			c.S.Event("warn", "sieć", "żaden serwer nie potwierdził zapisu w %s; do czasu nadrobienia nie czekam na potwierdzenia", confirmWait)
+			return
+		}
+	}
+}
+
+// remind każe sąsiadowi pobrać brakujące zmiany, po czym sprawdza, co już ma.
+func (c *Cluster) remind(p *peer) {
+	c.mu.Lock()
+	busy := p.nudge
+	p.nudge = true
+	c.mu.Unlock()
+	if busy {
+		return
+	}
+	x, f := context.WithTimeout(c.ctx, 5*time.Second)
+	defer f()
+	if rs, err := c.call(x, p.id, "ctl", "POST", "/poke", nil, 0); err == nil {
+		rs.Body.Close()
+	}
+	select {
+	case <-c.ctx.Done():
+	case <-time.After(500 * time.Millisecond):
+	}
+	c.mu.Lock()
+	p.nudge = false
+	c.mu.Unlock()
+	select {
+	case p.poke <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Cluster) send(ctx context.Context, p *peer, r []store.Rec) {
 	b, _ := json.Marshal(r)
 	x, f := context.WithTimeout(ctx, 15*time.Second)
 	defer f()
-	if rs, err := c.call(x, id, "ctl", "POST", "/push", bytes.NewReader(b), int64(len(b))); err == nil {
+	if rs, err := c.call(x, p.id, "ctl", "POST", "/push", bytes.NewReader(b), int64(len(b))); err == nil {
 		rs.Body.Close()
+		have, err := strconv.ParseInt(rs.Header.Get(ackHeader), 10, 64)
+		if err != nil {
+			return // starsza wersja programu
+		}
+		c.ack(p, have)
+		if last := r[len(r)-1]; last.Node == c.ID.ID && have < last.Seq {
+			go c.remind(p)
+		}
 	} // błąd nic nie psuje: braki wyrówna powitanie
 }
 
@@ -560,6 +721,7 @@ func (c *Cluster) Broadcast(r []store.Rec, except string) {
 			select {
 			case p.push <- r:
 			default:
+				go c.remind(p)
 			}
 		}
 	}
@@ -587,6 +749,7 @@ func (c *Cluster) pullIfBehind(ctx context.Context, id string, theirs map[string
 	defer rs.Body.Close()
 	d := json.NewDecoder(rs.Body)
 	var batch []store.Rec
+	cut := map[string]int64{} // autor z zepsutym zegarem → ostatni dobry numer
 	for {
 		var l struct {
 			store.Rec
@@ -596,7 +759,18 @@ func (c *Cluster) pullIfBehind(ctx context.Context, id string, theirs map[string
 			return fmt.Errorf("przerwane pobieranie bazy: %w", err)
 		}
 		if l.Vec != nil {
+			for n, q := range cut {
+				l.Vec[n] = min(l.Vec[n], q)
+			}
 			return c.S.ApplyRemote(batch, l.Vec)
+		}
+		if _, bad := cut[l.Node]; bad {
+			continue // dziennik autora przyjmujemy tylko bez luk
+		}
+		if c.S.Future(l.Rec) {
+			cut[l.Node] = l.Seq - 1
+			c.future(l.Node)
+			continue
 		}
 		if batch = append(batch, l.Rec); len(batch) >= 500 {
 			if err := c.S.ApplyRemote(batch, nil); err != nil {

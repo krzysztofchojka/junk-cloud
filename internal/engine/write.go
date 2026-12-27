@@ -12,7 +12,9 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"time"
 
 	"junkcloud/internal/crypt"
@@ -53,6 +55,7 @@ func (b *Bucket) OpenDEK(wrapped []byte) ([]byte, error) {
 
 // Write dzieli strumień na kawałki, zapisuje je trwale w cache i od razu
 // zaczyna wysyłać kopie. Dane z tym samym file trafiają w puli na jeden dysk.
+// Po zapisaniu wyniku w bazie trzeba wywołać Release (albo Discard).
 func (e *Engine) Write(ctx context.Context, b *Bucket, file string, dek []byte, r io.Reader) (*Written, error) {
 	w := &Written{}
 	e.reserveHome(ctx, b, file)
@@ -70,6 +73,7 @@ func (e *Engine) Write(ctx context.Context, b *Bucket, file string, dek []byte, 
 			e.Discard(w.Chunks)
 			return nil, err
 		}
+		e.hold(c.ID)
 		w.Size += c.Size
 		w.Chunks = append(w.Chunks, c)
 		if err := e.draft(b, c); err != nil {
@@ -164,8 +168,32 @@ func (e *Engine) WaitAck(ctx context.Context, w *Written) error {
 	return nil
 }
 
+// hold chroni kopie kawałka przed sprzątaniem, dopóki zapis trwa. Jeden duży
+// plik może się wysyłać dłużej niż dobę, a w bazie pojawia się dopiero na końcu.
+func (e *Engine) hold(id string) {
+	e.heldMu.Lock()
+	e.held[id] = struct{}{}
+	e.heldMu.Unlock()
+}
+
+// Release kończy ochronę: kawałki są już w bazie albo zapis przepadł.
+func (e *Engine) Release(cs []store.Chunk) {
+	e.heldMu.Lock()
+	defer e.heldMu.Unlock()
+	for _, c := range cs {
+		delete(e.held, c.ID)
+	}
+}
+
+func (e *Engine) heldList() []string {
+	e.heldMu.Lock()
+	defer e.heldMu.Unlock()
+	return slices.AppendSeq(make([]string, 0, len(e.held)), maps.Keys(e.held))
+}
+
 // Discard porzuca kawałki nieudanego zapisu; wysłane kopie posprząta gc.
 func (e *Engine) Discard(cs []store.Chunk) {
+	e.Release(cs)
 	for _, c := range cs {
 		e.Cache.drop(c.ID)
 	}
@@ -388,11 +416,17 @@ func (e *Engine) places(chunk string) (map[string]store.Place, error) {
 
 // PutObject zapisuje cały obiekt.
 func (e *Engine) PutObject(ctx context.Context, b *Bucket, key, ctype string, meta map[string]string, r io.Reader, check func(*Written) error) (string, *store.Version, error) {
+	return e.PutObjectIf(ctx, b, key, ctype, meta, r, check, nil)
+}
+
+// PutObjectIf dodatkowo sprawdza warunek w tej samej transakcji co zapis.
+func (e *Engine) PutObjectIf(ctx context.Context, b *Bucket, key, ctype string, meta map[string]string, r io.Reader, check func(*Written) error, cond func(*sql.Tx) error) (string, *store.Version, error) {
 	dek, wrapped := e.NewDEK(b)
 	w, err := e.Write(ctx, b, crypt.ID(), dek, r)
 	if err != nil {
 		return "", nil, err
 	}
+	defer e.Release(w.Chunks)
 	if check != nil {
 		if err := check(w); err != nil {
 			e.Discard(w.Chunks)
@@ -404,8 +438,30 @@ func (e *Engine) PutObject(ctx context.Context, b *Bucket, key, ctype string, me
 		return "", nil, err
 	}
 	v := &store.Version{Bucket: b.Name, Key: key, Size: w.Size, ETag: hex.EncodeToString(w.MD5), CType: ctype, Meta: meta, DEK: wrapped, Chunks: w.Chunks}
-	vid, err := e.Commit(v, nil)
+	refused := false
+	vid, err := e.Commit(v, func(t *sql.Tx) error {
+		if cond == nil {
+			return nil
+		}
+		err := cond(t)
+		refused = err != nil
+		return err
+	})
+	if refused || errors.Is(err, ErrLimit) {
+		e.Discard(w.Chunks)
+	}
+	if err == nil {
+		e.Confirm(ctx, b)
+	}
 	return vid, v, err
+}
+
+// Confirm czeka, aż o zapisanym pliku wie drugi serwer. Sama kopia danych nie
+// wystarcza: bez wpisu w bazie nikt nie wie, z czego złożyć plik.
+func (e *Engine) Confirm(ctx context.Context, b *Bucket) {
+	if b.Ack != "fast" {
+		e.Peers.Confirm(ctx)
+	}
 }
 
 // Commit publikuje wersję; dopiero teraz obiekt staje się widoczny.

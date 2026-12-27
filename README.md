@@ -6,7 +6,7 @@
 
 ![Pulpit](docs/img/pulpit.png)
 
-> Wersja 0.8.1, wczesna. Nie trzymaj tu jeszcze jedynej kopii ważnych danych.
+> Wersja 0.8.2, wczesna. Nie trzymaj tu jeszcze jedynej kopii ważnych danych.
 
 ## Co potrafi
 
@@ -84,6 +84,7 @@ W sumie cały plik trafia na jeden dysk, wybierany według wolnego miejsca. Dzie
 
 - **Odczyt:** pobieranie zaczyna się od najszybszej kopii. Gdy dysk zwolni w trakcie, po ok. 3 s program przechodzi na inną kopię od tego samego miejsca, o ile skończy ona co najmniej dwa razy szybciej. Zamulony dysk stopniowo dostaje kolejne szanse.
 - **Zapis w kopiach:** w trybie bezpiecznym aplikacja czeka tylko na najszybszą kopię, a wolniejsze dyski nadrabiają w tle. W trybie „wszystkie kopie” czeka na najwolniejszy.
+- **Wpis o pliku:** oprócz trybu szybkiego aplikacja dostaje potwierdzenie dopiero, gdy o pliku wie też drugi serwer. Gdy żaden inny nie odpowiada (najwyżej 3 s czekania), zapis i tak się udaje, żeby awaria jednego nie zatrzymała drugiego. Jeśli taki odcięty serwer przepadnie, zanim odzyska łączność, przepadną wpisy od ostatniej kopii bazy (robi się co godzinę), a z nimi pliki.
 - **Zapis w sumie dysków:** nowe pliki omijają dysk wolniejszy niż 1 MiB/s i zarazem 4 razy wolniejszy od najlepszego, dopóki gdzie indziej jest miejsce. Plik już zaczęty zostaje na swoim dysku, bo pliki nie są cięte.
 
 ### Cache
@@ -117,6 +118,8 @@ Wysyłki SFTP i FTP nie da się wznowić od środka. Przerwany plik nie zostaje 
 ## Kolejny serwer
 
 Uruchom na nim `sudo ./install.sh` i wybierz „Dołącz do istniejącej sieci”. Podajesz adres panelu, konto administratora i kod 2FA (konto musi mieć 2FA) albo jednorazowy token z Serwery → Dodaj serwer. Konta, dyski sieciowe, buckety i klucze pobiorą się same. Dodajesz tylko dyski podłączone do tego komputera.
+
+Włącz na każdym serwerze synchronizację czasu (NTP). Przy różnicy ponad 5 minut serwery przestają wymieniać dane i wstrzymują sprzątanie, a zapisów z przyszłości pozostałe nie przyjmują. Po poprawieniu zegara wszystko wyrównuje się samo.
 
 VPN nie jest potrzebny. Serwery łączą się przez port 443 tego, który ma domenę z HTTPS, a w środku i tak używają własnego szyfrowania z wzajemnym sprawdzeniem kluczy. Jeśli jest VPN i `[cluster] advertise`, najpierw próbują przez VPN.
 
