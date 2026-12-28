@@ -124,10 +124,10 @@ Domena sieci (`cloud.example.com`) nie jest endpointem plików. Aplikacja może 
 | Zobaczyć, co działa | panel → Pulpit i Serwery |
 | Dostać wiadomość o awarii | panel → Dostęp → powiadomienia |
 | Zaktualizować | panel → Serwery → **Zaktualizuj wszystko**, potem krok 4 |
-| Wymienić dysk | [README: Awarie](../README.md#awarie) |
+| Wymienić dysk | [Wymiana dysku](awarie.md#wymiana-dysku) |
 | Odłączyć serwer | Serwery → Odłącz |
 | Przyjąć dysk znajomego albo dać mu miejsce | [Znajomi](znajomi.md) |
-| Odtworzyć wszystko od zera | zestaw ratunkowy i `junk-cloud recover` |
+| Odtworzyć wszystko od zera | [awarie i odzyskiwanie](awarie.md) |
 
 ## Gdy coś nie działa
 

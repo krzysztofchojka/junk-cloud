@@ -254,8 +254,10 @@ W Nginx Proxy Manager włącz „Websockets Support”, a resztę wpisz w Advanc
 | Dysk nie odpowiada | czyta z innej kopii, zapisuje dalej, po powrocie uzupełnia braki | nic |
 | Dysk zginął na dobre | czeka | Dyski → Zmień → Stan: Martwy, potem wskaż inny dysk w bucketach |
 | Padł jeden serwer | reszta działa dalej, bez jego lokalnych dysków | przełóż dysk i użyj „Przejmij dysk” albo oznacz go jako martwy |
-| Padły **wszystkie** serwery | | `junk-cloud recover -name nowy -kit plik.jckit` na czystym serwerze |
+| Padły **wszystkie** serwery | | `sudo ./install.sh recover nowy /ścieżka/plik.jckit` na czystym serwerze |
 | Zapomniane hasło lub telefon z 2FA (bez passkeya) | | zatrzymaj usługę i uruchom `junk-cloud passwd -user admin` jako użytkownik `junkcloud` |
+
+Krok po kroku: [awarie i odzyskiwanie](docs/awarie.md), a w panelu Dokumentacja → Awarie i odzyskiwanie (dla administratora).
 
 `recover` jest tylko na wypadek utraty wszystkich serwerów. Jeśli choć jeden działa, użyj `join`.
 

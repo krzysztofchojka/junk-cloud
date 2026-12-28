@@ -66,6 +66,12 @@ func TestSharedSite(t *testing.T) {
 	if w := ask(h2, "GET", api2+"events", testSite, c.Value, ""); w.Code != 200 {
 		t.Fatal("drugi serwer nie zna sesji:", w.Code, w.Body)
 	}
+	if w := ask(h, "GET", api+"awarie", testSite, c.Value, ""); w.Code != 200 || !strings.Contains(w.Body.String(), "text") {
+		t.Fatal("opis odzyskiwania dla administratora:", w.Code)
+	}
+	if w := ask(h, "GET", api+"awarie", testSite, "", ""); w.Code != 401 {
+		t.Fatal("opis odzyskiwania bez logowania:", w.Code)
+	}
 	l, _ := store.All[session](p.S, store.KSession)
 	if _, ok := l[c.Value]; ok || len(l) != 1 {
 		t.Fatal("baza zdradza ciasteczko:", l)

@@ -62,6 +62,7 @@ type Panel struct {
 	jobs     map[string]updateJob // ID komputera → trwająca albo ostatnia aktualizacja
 	passkeys map[string]ceremony
 	Files    map[string][]byte // dokumentacja i klient JS do pobrania
+	Rescue   string            // opis odzyskiwania, tylko dla administratorów
 	API      *s3api.Server     // API dla klientów pod /-/, także na adresie panelu
 }
 
@@ -339,6 +340,9 @@ func (p *Panel) routes() {
 			return p.friendState(u)
 		}
 		return p.state(u)
+	})
+	handle(p, "GET /api/awarie", "admin", func(w http.ResponseWriter, r *http.Request, u *store.User, _ none) (any, error) {
+		return map[string]string{"text": p.Rescue}, nil
 	})
 	handle(p, "GET /api/events", "viewer", func(w http.ResponseWriter, r *http.Request, u *store.User, _ none) (any, error) { return p.events(300) })
 	handle(p, "GET /api/objects", store.Friend, func(w http.ResponseWriter, r *http.Request, u *store.User, _ none) (any, error) {

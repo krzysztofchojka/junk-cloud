@@ -473,7 +473,7 @@ func run(path string) error {
 	api.DAV = files
 	fr := &front{s: s, h: api, dir: c.Node.DataDir, fixed: c.Node.Proxies}
 	p := &panel.Panel{S: s, E: e, C: cl, Cfg: c, Key: sec.Key, API: api, Front: fr, Up: up, Releases: &update.Store{Dir: filepath.Join(c.Node.DataDir, "updates", "wydania")},
-		Files: map[string][]byte{"api.md": apiDoc, "junkcloud.js": jsClient}}
+		Files: map[string][]byte{"api.md": apiDoc, "junkcloud.js": jsClient}, Rescue: rescueDoc}
 	ph := p.Init()
 	if c.Panel.Site != "" {
 		api.Site, api.Panel = c.Panel.Site, ph

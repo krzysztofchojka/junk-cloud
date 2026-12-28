@@ -3,6 +3,8 @@
 #         sudo ./install.sh init NAZWA    pierwszy serwer, w terminalu
 #         sudo ./install.sh join NAZWA    kolejny serwer (zapyta o adres panelu i konto albo o token)
 #                                   opcjonalnie: -listen IP dodaje adres usług
+#         sudo ./install.sh recover NAZWA /PEŁNA/ŚCIEŻKA.jckit
+#                                   cała sieć z zestawu ratunkowego (zapyta o jego hasło)
 #         sudo ./install.sh update        sama nowa wersja programu
 set -eu
 cd "$(dirname "$0")"
@@ -16,8 +18,9 @@ cmd="${1:-setup}"; name="${2:-}"
 [ $# -gt 2 ] && shift 2 || set --
 case "$cmd" in
   init|join) [ -n "$name" ] || { echo "Podaj nazwę serwera."; exit 1; };;
+  recover) case "${1:-}" in /*) [ -f "$1" ];; *) false;; esac || { echo "Podaj nazwę serwera i pełną ścieżkę do pliku .jckit."; exit 1; };;
   update|setup) ;;
-  *) sed -n 2,6p "$0"; exit 1;;
+  *) sed -n 2,8p "$0"; exit 1;;
 esac
 data=/var/lib/junk-cloud
 as() { setpriv --reuid=junkcloud --regid=junkcloud --init-groups "$@"; }
@@ -52,7 +55,13 @@ if [ "$cmd" = setup ]; then
   exit
 fi
 new
+if [ "$cmd" = recover ]; then # usługa nie ma dostępu do folderów domowych
+  trap 'rm -f $data/kit' EXIT
+  install -m 600 -o junkcloud -g junkcloud "$1" $data/kit
+  set -- -kit $data/kit
+fi
 [ "$cmd" = update ] || as /usr/local/bin/junk-cloud "$cmd" -name "$name" -config /etc/junk-cloud/config.toml -data $data "$@"
 systemctl enable junk-cloud >/dev/null 2>&1
 systemctl restart junk-cloud
+rm -f $data/kit
 echo "Gotowe. Ustawienia: /etc/junk-cloud/config.toml, log: journalctl -u junk-cloud"
