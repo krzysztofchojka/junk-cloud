@@ -16,6 +16,7 @@
 - **Szyfruje** treść (AES-256-GCM) i ukrywa nazwy, zanim cokolwiek opuści serwer.
 - **Kilka serwerów, jedna sieć:** ustawienia i lista plików są wspólne, a serwery bez publicznego adresu też działają.
 - **Dyski znajomych:** znajomy udostępnia miejsce i widzi tylko statystyki. Możesz mu dać konto do własnych bucketów, z limitem na każdym dysku ([opis](docs/znajomi.md)).
+- **Pliki w panelu:** podgląd, wysyłanie plików i folderów, usuwanie, pobieranie folderu jako ZIP i rozpakowywanie archiwów.
 - **Linki:** folder otwarty w przeglądarce z podglądem zdjęć i filmów. Goście pobierają i dodają swoje pliki bez konta.
 - **Cache z limitem** i wyprzedzanie odczytu dla HLS, dzięki którym wolny dostawca nie zacina filmu.
 - **Małe pliki w paczkach** u dostawców, którzy ich nie lubią.
@@ -121,6 +122,18 @@ sftp -P 7775 ACCESS_KEY@10.8.0.1
 ```
 
 Wysyłki SFTP nie da się wznowić od środka, a przerwany plik nie zostaje w buckecie.
+
+## Pliki w panelu
+
+Zakładka **Pliki** pokazuje obrazy, filmy, dźwięk i tekst na miejscu, a PDF w nowej karcie. Pliki i całe foldery wyślesz przyciskiem albo przeciągając je na listę. Gdy nazwa jest zajęta, panel pyta: zostawić oba, zastąpić czy pominąć.
+
+- **Folder jako ZIP** pobiera się jednym strumieniem, bez kompresji.
+- **Rozpakuj** działa dla każdego pliku `.zip` w buckecie, a po wysłaniu pojedynczego archiwum okno otwiera się samo. Przed startem widać, co i gdzie powstanie. Do wyboru jest nowy folder albo obecny, z folderem głównym archiwum lub bez.
+- Rozpakowuje serwer, ale kartę trzeba zostawić otwartą. Przerwane rozpakowywanie zostawia to, co już zapisało.
+- **Usuwanie:** pojedynczy plik, folder z zawartością albo zaznaczone pozycje. Panel najpierw mówi, ile plików zniknie. Nie da się tego w nim cofnąć.
+- Przy rozpakowywaniu pomijane są pliki z hasłem, ze ścieżką wychodzącą poza folder i puste foldery. Archiwum może mieć do 100 tysięcy plików.
+- Konto z rolą podglądu widzi tylko listę plików.
+- Treść idzie prosto z adresu S3, z przepustką w adresie ważną 6 godzin. Zmiana hasła albo zablokowanie konta unieważnia ją od razu, a wylogowanie nie.
 
 ## Linki
 

@@ -96,7 +96,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.Panel != nil && s.panel(w, r) {
 		return
 	}
-	if s.Key != nil && strings.HasPrefix(r.URL.Path, linkAPI) {
+	if s.Key != nil && (strings.HasPrefix(r.URL.Path, linkAPI) || strings.HasPrefix(r.URL.Path, BrowseAPI)) {
 		s.links(w, r)
 		return
 	}

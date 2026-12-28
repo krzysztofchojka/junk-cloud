@@ -178,15 +178,35 @@ func (s *Server) links(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) linkOp(w http.ResponseWriter, r *http.Request) (any, error) {
 	if !safe(r) {
-		return nil, &apiErr{403, "InsecureTransport", "Linki działają tylko przez HTTPS"}
+		return nil, &apiErr{403, "InsecureTransport", "Pliki przesyłamy tylko przez HTTPS"}
+	}
+	if x, ok := strings.CutPrefix(r.URL.Path, BrowseAPI); ok {
+		name, op, _ := strings.Cut(x, "/")
+		l, b, err := s.browser(name, r)
+		if err != nil {
+			return nil, err
+		}
+		return s.folderOp(w, r, l, b, op, true)
 	}
 	name, op, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, linkAPI), "/")
 	l, b, err := s.link(name)
 	if err != nil {
 		return nil, err
 	}
+	return s.folderOp(w, r, l, b, op, false)
+}
+
+// folderOp wykonuje operację na plikach linku albo, gdy panel, całego bucketu.
+func (s *Server) folderOp(w http.ResponseWriter, r *http.Request, l *store.Link, b *engine.Bucket, op string, panel bool) (any, error) {
 	want := map[string]string{"": "GET", "list": "GET", "file": "GET", "thumb": "GET", "zip": "GET",
 		"open": "POST", "folder": "POST", "start": "POST", "finish": "POST", "abort": "POST", "put": "PUT", "part": "PUT"}[op]
+	if panel {
+		if x := map[string]string{"zipinfo": "GET", "unzip": "POST", "clash": "POST", "delete": "POST", "measure": "POST", "remove": "POST"}[op]; x != "" {
+			want = x
+		} else if op == "" || op == "open" {
+			want = ""
+		}
+	}
 	if want == "" || r.Method != want && !(want == "GET" && r.Method == http.MethodHead) {
 		return nil, &apiErr{405, "MethodNotAllowed", "Nie ma takiej operacji"}
 	}
@@ -216,6 +236,8 @@ func (s *Server) linkOp(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	q := &req{w: w, r: r, q: r.URL.Query(), bucket: b, key: &store.S3Key{ID: "link/" + l.ID, Read: true, Write: true, Prefix: l.Prefix}, sig: &sigInfo{payload: "UNSIGNED-PAYLOAD"}}
 	switch op {
+	case "zipinfo", "unzip", "clash", "delete", "measure", "remove":
+		return s.browseOp(q, op)
 	case "list":
 		return s.linkList(q)
 	case "file":
@@ -234,7 +256,7 @@ func (s *Server) linkOp(w http.ResponseWriter, r *http.Request) (any, error) {
 	case "zip":
 		return nil, s.linkZip(q, l)
 	}
-	return s.linkUpload(q, l, op)
+	return s.linkUpload(q, l, op, panel && q.q.Get("over") != "")
 }
 
 // types: przeglądarka ma dostać typ z rozszerzenia, bo SFTP, Samba i część
@@ -334,12 +356,11 @@ func (s *Server) linkZip(q *req, l *store.Link) error {
 	if err != nil {
 		return err
 	}
-	select {
-	case s.zips <- struct{}{}:
-		defer func() { <-s.zips }()
-	default:
-		return &apiErr{503, "SlowDown", "Trwa już kilka takich pobrań, spróbuj za chwilę"}
+	free, err := s.zipSlot()
+	if err != nil {
+		return err
 	}
+	defer free()
 	name := l.Title
 	if dir != "" {
 		name = path.Base(dir)
@@ -410,7 +431,10 @@ func (s *Server) linkZip(q *req, l *store.Link) error {
 }
 
 // free znajduje wolną nazwę: gość nigdy nie zastąpi istniejącego pliku.
-func (s *Server) free(q *req, key string) (string, error) {
+func (s *Server) free(q *req, key string, over bool) (string, error) {
+	if over {
+		return key, nil
+	}
 	ext := path.Ext(key)
 	if ext == path.Base(key) {
 		ext = ""
@@ -433,10 +457,14 @@ func (s *Server) free(q *req, key string) (string, error) {
 }
 
 // clean podstawia własne nagłówki: gość nie ustala typu, metadanych ani warunków.
-func clean(q *req, key string) {
+// over: właściciel w panelu kazał zastąpić istniejący plik.
+func clean(q *req, key string, over bool) {
 	q.obj = key
 	r := q.r.Clone(q.r.Context())
 	r.Header = http.Header{"If-None-Match": {"*"}, "Content-Type": {ctype(key)}}
+	if over {
+		r.Header.Del("If-None-Match")
+	}
 	q.r = r
 }
 
@@ -451,7 +479,7 @@ func taken(err error) bool {
 	return errors.As(err, &a) && a.Status == 412
 }
 
-func (s *Server) linkUpload(q *req, l *store.Link, op string) (any, error) {
+func (s *Server) linkUpload(q *req, l *store.Link, op string, over bool) (any, error) {
 	limit := l.Max
 	if limit <= 0 {
 		limit = math.MaxInt64
@@ -472,13 +500,13 @@ func (s *Server) linkUpload(q *req, l *store.Link, op string) (any, error) {
 		if op == "folder" {
 			q.r.Body = http.NoBody
 			q.r.ContentLength = 0
-			clean(q, l.Prefix+p+"/")
+			clean(q, l.Prefix+p+"/", false)
 			if err := s.put(q); err != nil && !taken(err) {
 				return nil, err
 			}
 			return map[string]string{"name": p}, nil
 		}
-		key, err := s.free(q, l.Prefix+p)
+		key, err := s.free(q, l.Prefix+p, over)
 		if err != nil {
 			return nil, err
 		}
@@ -486,7 +514,7 @@ func (s *Server) linkUpload(q *req, l *store.Link, op string) (any, error) {
 			if q.r.ContentLength != size || size > 2*linkPart {
 				return nil, &apiErr{400, "InvalidArgument", "Zła wielkość; większe pliki wyślij w częściach"}
 			}
-			clean(q, key)
+			clean(q, key, over)
 			if err := s.put(q); taken(err) {
 				return nil, errTaken
 			} else if err != nil {
@@ -531,7 +559,7 @@ func (s *Server) linkUpload(q *req, l *store.Link, op string) (any, error) {
 		if q.r.ContentLength < 1 || q.r.ContentLength > linkPart || sum+q.r.ContentLength > limit {
 			return nil, errBig
 		}
-		clean(q, q.obj)
+		clean(q, q.obj, over)
 		return map[string]bool{"ok": true}, s.putPart(q, "")
 	}
 	if want, err := strconv.ParseInt(q.r.URL.Query().Get("size"), 10, 64); err != nil || want != sum || len(ps) == 0 {
@@ -553,7 +581,7 @@ func (s *Server) linkUpload(q *req, l *store.Link, op string) (any, error) {
 		return nil, err
 	}
 	for range 5 {
-		key, err := s.free(q, q.obj)
+		key, err := s.free(q, q.obj, over)
 		if err != nil {
 			return nil, err
 		}
@@ -562,7 +590,7 @@ func (s *Server) linkUpload(q *req, l *store.Link, op string) (any, error) {
 				return nil, err
 			}
 		}
-		clean(q, key)
+		clean(q, key, over)
 		q.w, q.r.Body = sink{http.Header{}}, io.NopCloser(strings.NewReader(string(body)))
 		if err = s.complete(q); err == nil {
 			return map[string]string{"name": strings.TrimPrefix(key, l.Prefix)}, nil

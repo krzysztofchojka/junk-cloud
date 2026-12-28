@@ -268,6 +268,22 @@ func (p *Panel) routes() {
 	for _, m := range []string{"GET", "OPTIONS"} {
 		p.mux.HandleFunc(m+" /-/", func(w http.ResponseWriter, r *http.Request) { p.API.Extra("panel", w, r) })
 	}
+	// Pliki pod adresem samego panelu, gdy strona nie jest na Cloudflare.
+	for _, m := range []string{"GET", "POST", "PUT", "OPTIONS"} {
+		p.mux.HandleFunc(m+" "+s3api.BrowseAPI, func(w http.ResponseWriter, r *http.Request) { p.API.ServeHTTP(w, r) })
+	}
+	handle(p, "POST /api/files/ticket", store.Friend, func(w http.ResponseWriter, r *http.Request, u *store.User, in struct{ Bucket string }) (any, error) {
+		if u.Role == "viewer" {
+			return nil, httpErr{403, "Twoja rola pozwala zobaczyć listę plików, ale nie ich treść."}
+		}
+		if err := p.owns(u, in.Bucket); err != nil {
+			return nil, err
+		}
+		if _, err := p.E.Bucket(in.Bucket); err != nil {
+			return nil, bad("Nie ma takiego bucketu.")
+		}
+		return map[string]any{"token": p.API.Ticket(u, in.Bucket), "seconds": int(s3api.TicketFor.Seconds())}, nil
+	})
 	handle(p, "POST /api/login", "", func(w http.ResponseWriter, r *http.Request, _ *store.User, in creds) (any, error) {
 		return p.login(w, r, in)
 	})
@@ -862,6 +878,13 @@ func (p *Panel) objects(q url.Values) (any, error) {
 		if !jump && len(l) < 200 {
 			break
 		}
+	}
+	if len(out) >= 200 && !more { // strona skończyła się równo z porcją z bazy
+		l, err := p.S.ListAfter(b, pre, after, 1)
+		if err != nil {
+			return nil, err
+		}
+		more = len(l) > 0
 	}
 	return map[string]any{"items": out, "after": after, "more": more}, nil
 }
