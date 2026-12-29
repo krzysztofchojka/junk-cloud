@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"junkcloud/internal/crypt"
+	"junkcloud/internal/engine"
 	"junkcloud/internal/nodes"
 	"junkcloud/internal/store"
 )
@@ -108,6 +109,10 @@ func (s *Server) Extra(service string, w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/-/health":
+		if !s.E.S.Full() {
+			http.Error(w, engine.ErrPart.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		io.WriteString(w, "ok\n")
 		return
 	case "/-/ping":

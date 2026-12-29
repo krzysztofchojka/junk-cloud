@@ -75,6 +75,7 @@ type hello struct {
 	Guests []string         `json:"guests,omitempty"` // skarbce połączone z tym node'em
 	Vec    map[string]int64 `json:"vec"`
 	Acks   bool             `json:"acks,omitempty"` // potwierdza przyjęte wpisy od razu
+	Part   bool             `json:"part,omitempty"` // sam nie ma jeszcze całej bazy
 }
 
 // sess to jedno połączenie; "ctl" niesie metadane, "data" treść plików.
@@ -98,6 +99,7 @@ type peer struct {
 	acked int64 // do którego numeru ma nasz dziennik
 	lag   bool  // nie zdążył potwierdzić; nie czekamy na niego, dopóki nie nadrobi
 	nudge bool  // trwa przypominanie, że ma pobrać zmiany
+	level bool  // od połączenia mamy już wszystko, co on
 }
 
 type clock int
@@ -109,6 +111,9 @@ const (
 )
 
 const maxSkew = 5 * time.Minute
+
+// pullBatch wpisów trafia do bazy jednym zatwierdzeniem; na wolnym dysku liczy się ich mała liczba.
+var pullBatch = 2000
 
 func (c *Cluster) Start(ctx context.Context, lns ...net.Listener) {
 	c.ctx = ctx
@@ -125,6 +130,16 @@ func (c *Cluster) spawn(f func()) { c.wg.Add(1); go func() { defer c.wg.Done(); 
 
 func (c *Cluster) nodes() map[string]store.Node {
 	m, _ := store.All[store.Node](c.S, store.KNode)
+	if m != nil && !c.S.Full() { // lista z zaproszenia, zanim dotrze ta z bazy
+		var l []store.Node
+		if b, err := c.S.LocalGet("nodes"); err == nil && json.Unmarshal(b, &l) == nil {
+			for _, n := range l {
+				if m[n.ID].Cert == "" || m[n.ID].Name == "" {
+					m[n.ID] = n
+				}
+			}
+		}
+	}
 	return m
 }
 
@@ -424,7 +439,42 @@ func (c *Cluster) Online() []string {
 
 const settle = 45 * time.Second
 
+// lagging: z kimś połączonym jeszcze się nie wyrównaliśmy. Jego nowych kopii nie
+// znamy, więc wyglądałyby na braki. Zepsuty zegar wstrzymuje to na stałe, więc się nie liczy.
+func (c *Cluster) lagging() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, p := range c.peers {
+		if !p.level && p.clock != skewed {
+			return true
+		}
+	}
+	return false
+}
+
+// levelled: mamy wszystko, co miał p przy powitaniu.
+func (c *Cluster) levelled(p *peer, h hello) {
+	c.mu.Lock()
+	was := p.level
+	p.level = true
+	c.mu.Unlock()
+	if !c.S.Full() && !h.Part {
+		if err := c.S.SetFull(); err != nil {
+			log.Print("sieć: ", err)
+			return
+		}
+		c.S.Event("info", "sieć", "pobrano całą bazę z %s", h.Name)
+		was = false
+	}
+	if !was {
+		c.E.Kick()
+	}
+}
+
 func (c *Cluster) Settled() bool {
+	if !c.S.Full() || c.lagging() {
+		return false
+	}
 	on := map[string]bool{c.ID.ID: true}
 	for _, id := range c.Online() {
 		on[id] = true
@@ -491,7 +541,7 @@ func (c *Cluster) call(ctx context.Context, id, kind, method, path string, body 
 
 func (c *Cluster) me() hello {
 	v, _ := c.S.Vector()
-	return hello{ID: c.ID.ID, Name: c.myName(), Build: c.Build(), Seen: c.seen(), Time: time.Now().UnixMilli(), Peers: c.direct(), Guests: c.guestIDs(), Vec: v, Acks: true}
+	return hello{ID: c.ID.ID, Name: c.myName(), Build: c.Build(), Seen: c.seen(), Time: time.Now().UnixMilli(), Peers: c.direct(), Guests: c.guestIDs(), Vec: v, Acks: true, Part: !c.S.Full()}
 }
 
 // peerLoop: powitanie co 10 s, wyrównywanie baz i wypychanie zmian na żywo.
@@ -539,6 +589,8 @@ func (c *Cluster) peerLoop(ctx context.Context, p *peer) {
 		}
 		if err := c.pullIfBehind(ctx, p.id, h.Vec); err != nil && ctx.Err() == nil {
 			c.S.Event("warn", "sieć", "synchronizacja z %s: %v", h.Name, err)
+		} else if err == nil {
+			c.levelled(p, h)
 		}
 	}
 	greet()
@@ -750,6 +802,9 @@ func (c *Cluster) pullIfBehind(ctx context.Context, id string, theirs map[string
 	d := json.NewDecoder(rs.Body)
 	var batch []store.Rec
 	cut := map[string]int64{} // autor z zepsutym zegarem → ostatni dobry numer
+	// Dziennik każdego autora przychodzi po kolei, więc po każdej porcji wiadomo,
+	// dokąd już sięga. Zerwane pobieranie ruszy potem od tego miejsca.
+	at := map[string]int64{}
 	for {
 		var l struct {
 			store.Rec
@@ -772,11 +827,15 @@ func (c *Cluster) pullIfBehind(ctx context.Context, id string, theirs map[string
 			c.future(l.Node)
 			continue
 		}
-		if batch = append(batch, l.Rec); len(batch) >= 500 {
-			if err := c.S.ApplyRemote(batch, nil); err != nil {
+		if l.Seq <= at[l.Node] {
+			return errors.New("dziennik nie po kolei")
+		}
+		at[l.Node] = l.Seq
+		if batch = append(batch, l.Rec); len(batch) >= pullBatch {
+			if err := c.S.ApplyRemote(batch, at); err != nil {
 				return err
 			}
-			batch = nil
+			batch, at = nil, map[string]int64{l.Node: l.Seq}
 		}
 	}
 }

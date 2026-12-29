@@ -160,6 +160,9 @@ func (e *Engine) Changed(recs []store.Rec) {
 	}
 }
 
+// ErrPart: "nie ma takiego pliku" byłoby nieprawdą, skoro lista nie jest pełna.
+var ErrPart = errors.New("ten serwer pobiera jeszcze listę plików z sieci")
+
 func (e *Engine) Kick() {
 	select {
 	case e.scan <- struct{}{}:
@@ -309,6 +312,9 @@ func (e *Engine) trafficLoop() {
 }
 
 func (e *Engine) Bucket(n string) (*Bucket, error) {
+	if !e.S.Full() {
+		return nil, ErrPart
+	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	if b := e.buckets[n]; b != nil {

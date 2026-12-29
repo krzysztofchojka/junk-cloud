@@ -14,6 +14,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -71,6 +72,7 @@ type Write struct {
 }
 
 type Store struct {
+	full atomic.Bool
 	DB   *sql.DB // odczyt
 	w    *sql.DB // jeden pisarz
 	Node string
@@ -111,7 +113,43 @@ func Open(path, node string) (*Store, error) {
 	if err != nil && err != sql.ErrNoRows {
 		return nil, err
 	}
-	return s, nil
+	return s, s.loadFull()
+}
+
+// Full: ten node pobrał już całą bazę sieci. Dopóki nie, nie zna wszystkich
+// plików i kopii, więc nie wolno mu ich naprawiać, sprzątać ani pokazywać.
+func (s *Store) Full() bool { return s.full.Load() }
+
+// SetFull zapamiętuje koniec pierwszego pobierania.
+func (s *Store) SetFull() error {
+	if s.full.Load() {
+		return nil
+	}
+	if err := s.LocalSet("full", []byte("1")); err != nil {
+		return err
+	}
+	s.full.Store(true)
+	return nil
+}
+
+// loadFull: node założony przez dołączenie ma wpis "bootstrap". Wersje do 1.3.0
+// nie zapisywały, czy pobrał całość, ale cudze numery trafiały do wektora
+// dopiero na końcu.
+func (s *Store) loadFull() error {
+	b, err := s.LocalGet("full")
+	if err == ErrNotFound {
+		var n int
+		if err := s.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM local WHERE k='bootstrap')=0 OR EXISTS(SELECT 1 FROM vector WHERE node<>?)`, s.Node).Scan(&n); err != nil {
+			return err
+		}
+		b = []byte("0")
+		if n == 1 {
+			b = []byte("1")
+		}
+		err = s.LocalSet("full", b)
+	}
+	s.full.Store(string(b) == "1")
+	return err
 }
 
 func (s *Store) Close() { s.w.Close(); s.DB.Close() }

@@ -99,7 +99,11 @@ func enter(cfg, name, data, site string, ips []string, auto bool, toks []string)
 	}
 	err = create(cfg, name, data, site, ips, sec, func(s *store.Store, _ *cluster.Identity) error {
 		// Adres zapraszającego zostaje lokalnie, zanim dotrze reszta bazy.
-		return s.LocalSet("bootstrap", []byte(t.FP+" "+t.Addr))
+		b, err := json.Marshal(r.Nodes) // żeby od razu przyjąć połączenia od wszystkich
+		if err != nil {
+			return err
+		}
+		return errors.Join(s.LocalSet("nodes", b), s.LocalSet("full", []byte("0")), s.LocalSet("bootstrap", []byte(t.FP+" "+t.Addr)))
 	})
 	if err != nil {
 		return nil, err

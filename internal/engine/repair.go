@@ -109,6 +109,9 @@ func (e *Engine) repairLoop() {
 }
 
 func (e *Engine) repair() error {
+	if !e.S.Full() { // z niepełnej listy wynikałoby, że prawie wszystkiego brakuje
+		return nil
+	}
 	const perSlot = 64
 	for _, b := range e.Buckets() {
 		for i := range b.Mirror {
@@ -515,7 +518,7 @@ func (e *Engine) drainDeletes() error {
 func (e *Engine) scrubLoop() {
 	for n := 0; e.sleep(5 * time.Minute); n = (n + 1) % 256 {
 		for _, p := range e.allProvs() {
-			if p.Online() && p.P.State == "" && e.scrubOwner(p.ID) {
+			if e.S.Full() && p.Online() && p.P.State == "" && e.scrubOwner(p.ID) {
 				if err := e.ScrubDir(p.ID, fmt.Sprintf("%02x", n)); err != nil {
 					e.S.Event("warn", p.P.Name, "kontrola: %v", err)
 				}
@@ -597,6 +600,9 @@ func (e *Engine) ScrubDir(prov, dir string) error {
 
 // Backup wysyła zaszyfrowaną kopię bazy do każdego providera (zostaje 5).
 func (e *Engine) Backup(ctx context.Context) error {
+	if !e.S.Full() {
+		return ErrPart
+	}
 	dir, err := os.MkdirTemp(filepath.Join(e.Cache.dir, "tmp"), "db-")
 	if err != nil {
 		return err

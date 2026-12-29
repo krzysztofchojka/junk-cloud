@@ -121,12 +121,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 		return
 	}
-	err := s.serve(w, r)
+	err := engine.ErrPart // także lista bucketów byłaby niepełna
+	if s.E.S.Full() {
+		err = s.serve(w, r)
+	}
 	if err == nil || errors.Is(err, context.Canceled) {
 		return
 	}
 	a := s.asErr(w, err)
-	if a.Status >= 500 {
+	if a.Status >= 500 && err != engine.ErrPart {
 		log.Printf("s3 %s %s %s: %v", id, r.Method, r.URL.Path, err)
 	}
 	w.Header().Set("Content-Type", "application/xml")
@@ -155,6 +158,9 @@ func (s *Server) asErr(w http.ResponseWriter, err error) *apiErr {
 	case errors.Is(err, engine.ErrCopies):
 		a = &apiErr{503, "ServiceUnavailable", "Dysk tego bucketu nie przyjmuje teraz zapisu. Powód widać w panelu, w zakładce Dyski"}
 		w.Header().Set("Retry-After", "30")
+	case errors.Is(err, engine.ErrPart):
+		a = &apiErr{503, "ServiceUnavailable", "Ten serwer pobiera jeszcze listę plików z sieci, użyj innego"}
+		w.Header().Set("Retry-After", "60")
 	case errors.Is(err, engine.ErrBusy), errors.Is(err, provider.ErrOffline), errors.Is(err, context.DeadlineExceeded):
 		a = &apiErr{503, "SlowDown", "Dyski nie nadążają albo są niedostępne, spróbuj za chwilę"}
 		w.Header().Set("Retry-After", "5")
