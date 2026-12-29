@@ -149,7 +149,7 @@ Buckety lub Pliki → **Udostępnij linkiem** otwiera folder w przeglądarce ka�
 
 Uruchom na nim `sudo ./install.sh` i wybierz „Dołącz do istniejącej sieci”. Podajesz adres panelu, konto administratora i kod 2FA (konto musi mieć 2FA) albo jednorazowy token z Serwery → Dodaj serwer. Konta, dyski sieciowe, buckety i klucze pobiorą się same. Dodajesz tylko dyski podłączone do tego komputera.
 
-Nowy serwer najpierw pobiera listę plików. Do końca nie naprawia kopii i nie obsługuje aplikacji (S3 i `/-/health` odpowiadają 503), a po przerwie wznawia pobieranie. Na wolnym dysku i przy setkach tysięcy plików może to potrwać kilkanaście minut; koniec widać w dzienniku panelu.
+Nowy serwer najpierw pobiera listę plików. Do końca nie naprawia kopii i nie obsługuje aplikacji (S3 i `/-/health` odpowiadają 503), a po przerwie wznawia pobieranie. Przy setkach tysięcy plików trwa to kilkanaście minut na szybkim dysku, a na wolnym (np. najtańsza maszyna w chmurze) nawet godziny; koniec widać w dzienniku panelu.
 
 Włącz na każdym serwerze synchronizację czasu (NTP). Przy różnicy ponad 5 minut serwery przestają wymieniać dane i wstrzymują sprzątanie, a zapisów z przyszłości pozostałe nie przyjmują. Po poprawieniu zegara wszystko wyrównuje się samo.
 

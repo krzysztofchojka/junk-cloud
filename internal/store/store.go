@@ -86,6 +86,8 @@ type Store struct {
 	OnChange func([]Rec)
 }
 
+const topSQL = `SELECT COALESCE(MAX((SELECT hlc FROM entities e WHERE e.node=v.node ORDER BY seq DESC LIMIT 1)),0) FROM vector v`
+
 func Open(path, node string) (*Store, error) {
 	dsn := "file:" + path + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=cache_size(-32000)&_pragma=journal_size_limit(67108864)"
 	w, err := sql.Open("sqlite", dsn+"&_txlock=immediate")
@@ -106,7 +108,9 @@ func Open(path, node string) (*Store, error) {
 	r.SetMaxOpenConns(16)
 	r.SetMaxIdleConns(4) // domyślne 2 ciągle otwierałoby bazę od nowa
 	s := &Store{DB: r, w: w, Node: node}
-	if err := w.QueryRow(`SELECT COALESCE(MAX(hlc),0) FROM entities`).Scan(&s.hlc); err != nil {
+	// Najnowszy zapis każdego autora ma jego najwyższy czas. MAX po całej tabeli
+	// czytałby setki MB i na wolnym dysku wydłużał każdy start o minuty.
+	if err := w.QueryRow(topSQL).Scan(&s.hlc); err != nil {
 		return nil, err
 	}
 	err = w.QueryRow(`SELECT seq FROM vector WHERE node=?`, node).Scan(&s.seq)
